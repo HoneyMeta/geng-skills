@@ -1,47 +1,40 @@
-# geng-skills
+<div align="center">
 
-> 论文投稿前的**科研诚信自检** skill — 在被别人打假之前，先用同样的方法检查自己的论文。
->
+<img src="docs/assets/banner.gif" alt="geng-skills：论文投稿前的科研诚信自检" width="100%" />
+
+<h3>在被别人打假之前，先用同样的方法检查自己的论文</h3>
+
+<p>投稿前科研诚信自检 Skill：读 LaTeX / Word 论文，做数据取证、p 值重算、参考文献与对比方法核查、图像近重复检测，<br/>
+<b>脚本只筛信号，AI 模型负责判读</b>，最后导出一份 PDF 报告。</p>
+
+[![Stars](https://img.shields.io/github/stars/HoneyMeta/geng-skills?style=flat-square&logo=github&color=yellow)](https://github.com/HoneyMeta/geng-skills/stargazers)
+[![Release](https://img.shields.io/github/v/release/HoneyMeta/geng-skills?style=flat-square&color=blue)](https://github.com/HoneyMeta/geng-skills/releases)
+[![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](requirements.txt)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode-10B981?style=flat-square)](SKILL.md)
+[![License](https://img.shields.io/github/license/HoneyMeta/geng-skills?style=flat-square)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/HoneyMeta/geng-skills?style=flat-square)](https://github.com/HoneyMeta/geng-skills/commits)
+
+**中文** · [English](#english)
+
+[安装](#-安装) · [使用](#-使用) · [能查什么](#-能查什么) · [工作流程](#-工作流程) · [检查项一览](#-检查项一览) · [限制](#️-限制)
+
+</div>
+
+> [!TIP]
+> **v1.4 新增「对比方法核查」**：对比表里加粗却不是最优、P/R/F1 自相矛盾、正文"提升 3.2 个百分点"在表里算不出来；
+> 还能让 AI 找回被引的原文，逐个核对基线数值有没有被压低、引用是不是张冠李戴。[看详情 →](#-能查什么)
+
 > 灵感来自["耿同学"的学术打假](https://zhuanlan.zhihu.com/p/2040725903106385012)。
 > "耿"既是致敬，也取**耿直**之意。本工具面向作者本人自查，**不教任何人掩盖造假**。
 
-支持 **LaTeX**（`.tex` / 工程目录）与 **Word**（`.docx`），从以下几个方向检查常见问题信号，最终导出 **PDF 报告**：
-
-- **数值数据异常**：末位数字分布、Benford 定律、完美等差数列、重复数据块、重复行、GRIM 均值自洽、SPRITE-lite 标准差可能性。
-- **数字前后一致**（v1.3 新增）：正文里 `M = 3.47, SD = 1.20, n = 20` 这类报告，如果上下文说明是量表/评分/计数这类整数数据，
-  自动做 **GRIM + GRIMMER**（均值和标准差能否由整数数据得到）；正文引用表格的数字与表格**相邻两位对调**（95.3 写成 93.5）会被指出。
-- **原始数据文件**（v1.3 新增）：把论文背后的 `.xlsx` / `.csv` 用 `--data-file` 一起交给它，逐列查末位数字、Benford、
-  重复行、完全相同的两列、重复数据片段；编号列、量表答案这类天然会重复的数据有专门的防误报规则。
-- **报告的统计量**（v1.2 新增）：正文里 `t(28) = 2.20, p = .036` 这类结果按统计量和自由度**重算 p 值**（类似 statcheck），
-  对不上就报，显著性结论反转的标为高风险；还会提示 p 值在 0.05 下方异常堆积（p-hacking 弱信号）。支持中文全角写法和 LaTeX 写法。
-- **文本与参考文献**（v1.2 新增）：洗稿工具留下的"扭曲短语"（如 profound learning = deep learning）、正文引用编号超出参考文献列表、
-  从未被引用或重复的条目；可选 `--verify-refs` 联网到 Crossref 核对 **DOI 是否存在、与标题是否相符、被引论文是否已撤稿**，
-  用来发现 AI 幻觉生成的虚构引用。
-- **对比方法核查**（v1.4 新增）：对比表里**加粗却不是最优**的数、P/R/F1 自相矛盾、准确率超过 100%、同一基线在两张表数值不同、
-  正文"提升了 3.2 个百分点"在表里**算不出来**；脚本把每个对比方法、它引用的文献、数据集描述和代码链接整理成档案，
-  **AI 亲自检索被引的原文**，核对基线数值是否被压低、引用是否张冠李戴、文献是否虚构。
-  可选 `--fetch-baselines` 联网到 arXiv / OpenAlex / Crossref 自动取回原文（arXiv HTML/PDF、开放获取 PDF），
-  逐个查本文报的数在原文里有没有，并检查文中的代码/数据链接能否打开。
-- **图像 PS 痕迹**：抽取全部图片 + sha1 完全重复 + "一图多用"引用计数 + **感知哈希近重复检测**（v1.2 新增：
-  把拼图切成子图，能发现缩放、重新保存、旋转、镜像后再用的子图，并生成并排对照图）+ 缩略图拼版，
-  最终由 **AI 模型用视觉能力**判读复制重用、拼接、克隆/涂抹等痕迹。
-
-> 设计哲学（与 [ai-check-skills](https://github.com/HoneyMeta/ai-check-skills) 一致）：
-> **确定性脚本只筛信号，AI 模型负责判读**，以避免误报。脚本不下"造假"结论。
-
-## 报告示例
+## 📸 报告示例
 
 ![geng-skills 检测报告示例](docs/assets/sample-report.png)
 
 > 自动导出 PDF：风险分级表（数据异常 + 模型判读）、图像取证表、整体结论与免责声明。
 > 上图为对一份含人造数据 + 修饰过的 t-SNE 图的测试稿生成的报告。
 
-## 为什么是 skill 而不是普通脚本
-
-耿同学的工作流本质就是"**确定性统计/查重筛信号 + 人判断**"。这与 AI agent skill 的范式完全吻合：
-脚本抽数据、跑统计、抽图片 → 模型判读（含看图）→ 生成报告。把它产品化、前置到投稿前，就是本 skill。
-
-## 安装
+## 📦 安装
 
 本 skill 面向 AI 编程助手（Claude Code / Codex / OpenCode / Cursor / GitHub Copilot 等）。直接对你的 AI 说：
 
@@ -57,7 +50,7 @@ pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、Py
 ```
 > 数据与文本检查零依赖即可运行（Python 3.9+，docx 用标准库解析）。
 
-## 使用
+## 🚀 使用
 
 安装后，把论文（`.docx` / `.tex` / LaTeX 工程目录）交给 AI，然后说：
 
@@ -105,17 +98,44 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 
 完整工作流、判读尺度与各检查项含义见 [SKILL.md](SKILL.md) 与 [references/](references/)。
 
-## 输出
+## ✨ 能查什么
 
-- `findings.json` — 数据、统计量、数字一致性、文本与参考文献、原始数据文件、对比方法的信号（type / severity / location / stat / explanation）。
-- `findings.baselines.json` — 对比方法档案：对比表、本文方法与各基线的数值、引用与对应文献、检索链接、数据集描述、代码/数据链接；
-  加 `--fetch-baselines` 时还有原文解析结果与逐个数值的核对，原文文本在 `baseline_sources/`。
-- `extracted_images/` + `manifest.json` — 全部图片、尺寸、sha1、引用次数、完全重复分组（`exactDuplicateFiles`）、
-  一图多用（`reusedImages`）、近重复子图（`nearDuplicates`，附 `_near_dup_*.png` 对照图）、缩略图拼版；
-  LaTeX 的 PDF 矢量图另有 `*.preview.png`。
-- `report.pdf`（或降级 `report.html`）— 风险分级表 + 对比方法核查表 + 图像判读 + 整体结论 + 免责声明。
+支持 **LaTeX**（`.tex` / 工程目录）与 **Word**（`.docx`），从以下几个方向检查常见问题信号，最终导出 **PDF 报告**：
 
-## 检查项一览
+- **数值数据异常**：末位数字分布、Benford 定律、完美等差数列、重复数据块、重复行、GRIM 均值自洽、SPRITE-lite 标准差可能性。
+- **数字前后一致**（v1.3 新增）：正文里 `M = 3.47, SD = 1.20, n = 20` 这类报告，如果上下文说明是量表/评分/计数这类整数数据，
+  自动做 **GRIM + GRIMMER**（均值和标准差能否由整数数据得到）；正文引用表格的数字与表格**相邻两位对调**（95.3 写成 93.5）会被指出。
+- **原始数据文件**（v1.3 新增）：把论文背后的 `.xlsx` / `.csv` 用 `--data-file` 一起交给它，逐列查末位数字、Benford、
+  重复行、完全相同的两列、重复数据片段；编号列、量表答案这类天然会重复的数据有专门的防误报规则。
+- **报告的统计量**（v1.2 新增）：正文里 `t(28) = 2.20, p = .036` 这类结果按统计量和自由度**重算 p 值**（类似 statcheck），
+  对不上就报，显著性结论反转的标为高风险；还会提示 p 值在 0.05 下方异常堆积（p-hacking 弱信号）。支持中文全角写法和 LaTeX 写法。
+- **文本与参考文献**（v1.2 新增）：洗稿工具留下的"扭曲短语"（如 profound learning = deep learning）、正文引用编号超出参考文献列表、
+  从未被引用或重复的条目；可选 `--verify-refs` 联网到 Crossref 核对 **DOI 是否存在、与标题是否相符、被引论文是否已撤稿**，
+  用来发现 AI 幻觉生成的虚构引用。
+- **对比方法核查**（v1.4 新增）：对比表里**加粗却不是最优**的数、P/R/F1 自相矛盾、准确率超过 100%、同一基线在两张表数值不同、
+  正文"提升了 3.2 个百分点"在表里**算不出来**；脚本把每个对比方法、它引用的文献、数据集描述和代码链接整理成档案，
+  **AI 亲自检索被引的原文**，核对基线数值是否被压低、引用是否张冠李戴、文献是否虚构。
+  可选 `--fetch-baselines` 联网到 arXiv / OpenAlex / Crossref 自动取回原文（arXiv HTML/PDF、开放获取 PDF），
+  逐个查本文报的数在原文里有没有，并检查文中的代码/数据链接能否打开。
+- **图像 PS 痕迹**：抽取全部图片 + sha1 完全重复 + "一图多用"引用计数 + **感知哈希近重复检测**（v1.2 新增：
+  把拼图切成子图，能发现缩放、重新保存、旋转、镜像后再用的子图，并生成并排对照图）+ 缩略图拼版，
+  最终由 **AI 模型用视觉能力**判读复制重用、拼接、克隆/涂抹等痕迹。
+
+> 设计哲学（与 [ai-check-skills](https://github.com/HoneyMeta/ai-check-skills) 一致）：
+> **确定性脚本只筛信号，AI 模型负责判读**，以避免误报。脚本不下"造假"结论。
+
+## 🧭 工作流程
+
+<p align="center">
+  <img src="docs/assets/architecture.webp" alt="geng-skills 工作流程：输入 → 确定性脚本筛信号 → AI 模型判读 → PDF 报告" width="100%" />
+</p>
+
+### 为什么是 skill 而不是普通脚本
+
+耿同学的工作流本质就是"**确定性统计/查重筛信号 + 人判断**"。这与 AI agent skill 的范式完全吻合：
+脚本抽数据、跑统计、抽图片 → 模型判读（含看图）→ 生成报告。把它产品化、前置到投稿前，就是本 skill。
+
+## 📋 检查项一览
 
 | 方向 | 检查 | 信号 |
 |---|---|---|
@@ -143,7 +163,17 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 | 图像 | 近重复子图 | 感知哈希，覆盖缩放、重存、裁进拼图、旋转、镜像（脚本自动，需看图确认） |
 | 图像 | 复制/拼接/克隆/涂抹 | AI 视觉判读 |
 
-## 限制
+## 📤 输出
+
+- `findings.json` — 数据、统计量、数字一致性、文本与参考文献、原始数据文件、对比方法的信号（type / severity / location / stat / explanation）。
+- `findings.baselines.json` — 对比方法档案：对比表、本文方法与各基线的数值、引用与对应文献、检索链接、数据集描述、代码/数据链接；
+  加 `--fetch-baselines` 时还有原文解析结果与逐个数值的核对，原文文本在 `baseline_sources/`。
+- `extracted_images/` + `manifest.json` — 全部图片、尺寸、sha1、引用次数、完全重复分组（`exactDuplicateFiles`）、
+  一图多用（`reusedImages`）、近重复子图（`nearDuplicates`，附 `_near_dup_*.png` 对照图）、缩略图拼版；
+  LaTeX 的 PDF 矢量图另有 `*.preview.png`。
+- `report.pdf`（或降级 `report.html`）— 风险分级表 + 对比方法核查表 + 图像判读 + 整体结论 + 免责声明。
+
+## ⚠️ 限制
 
 - 图像仅做**篇内**比对，不做跨论文/全库比对（需 ImageTwin、Proofig 等外部数据库）；近重复检测只看照片类子图，
   子图内部的局部克隆仍靠看图。
@@ -154,6 +184,10 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 - 对比方法核查只覆盖能对应到参考文献的基线；付费墙论文、扫描版 PDF、只画在图里的结果脚本核对不了，要靠 AI 检索或作者核对；
   PDF 抽出的文本会丢表格结构，"与原文不同"必须看原文确认。
 - 所有结论需人工/模型确认；本工具只提供线索与报告，**不构成造假认定**，也不对应任何官方检测系统。
+
+## 📄 License
+
+MIT
 
 ## English
 
@@ -220,7 +254,3 @@ covers works registered with Crossref, so "not found" means "check by hand", not
 verification only covers baselines that cite a reference; paywalled papers, scanned PDFs and numbers shown only
 in figures cannot be checked by the script, and text extracted from PDFs loses table structure, so a "differs
 from source" signal always needs a look at the original.
-
-## License
-
-MIT
