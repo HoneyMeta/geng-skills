@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.gif" alt="geng-skills：论文投稿前的科研诚信自检" width="100%" />
+<img src="docs/assets/banner-zh.gif" alt="geng-skills：论文投稿前的科研诚信自检" width="100%" />
 
 <h3>在被别人打假之前，先用同样的方法检查自己的论文</h3>
 
@@ -14,9 +14,9 @@
 [![License](https://img.shields.io/github/license/HoneyMeta/geng-skills?style=flat-square)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/HoneyMeta/geng-skills?style=flat-square)](https://github.com/HoneyMeta/geng-skills/commits)
 
-**中文** · [English](#english)
+**中文** · [English](README_EN.md)
 
-[安装](#-安装) · [使用](#-使用) · [能查什么](#-能查什么) · [工作流程](#-工作流程) · [检查项一览](#-检查项一览) · [限制](#️-限制)
+[安装](#-安装) · [使用](#-使用) · [能查什么](#-能查什么) · [检查项一览](#-检查项一览) · [限制](#️-限制)
 
 </div>
 
@@ -26,6 +26,10 @@
 
 > 灵感来自["耿同学"的学术打假](https://zhuanlan.zhihu.com/p/2040725903106385012)。
 > "耿"既是致敬，也取**耿直**之意。本工具面向作者本人自查，**不教任何人掩盖造假**。
+
+<p align="center">
+  <img src="docs/assets/architecture-zh.webp" alt="geng-skills 工作流程：输入 → 确定性脚本筛信号 → AI 模型判读 → PDF 报告" width="100%" />
+</p>
 
 ## 📸 报告示例
 
@@ -124,13 +128,7 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 > 设计哲学（与 [ai-check-skills](https://github.com/HoneyMeta/ai-check-skills) 一致）：
 > **确定性脚本只筛信号，AI 模型负责判读**，以避免误报。脚本不下"造假"结论。
 
-## 🧭 工作流程
-
-<p align="center">
-  <img src="docs/assets/architecture.webp" alt="geng-skills 工作流程：输入 → 确定性脚本筛信号 → AI 模型判读 → PDF 报告" width="100%" />
-</p>
-
-### 为什么是 skill 而不是普通脚本
+## 🧭 为什么是 skill 而不是普通脚本
 
 耿同学的工作流本质就是"**确定性统计/查重筛信号 + 人判断**"。这与 AI agent skill 的范式完全吻合：
 脚本抽数据、跑统计、抽图片 → 模型判读（含看图）→ 生成报告。把它产品化、前置到投稿前，就是本 skill。
@@ -188,69 +186,3 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 ## 📄 License
 
 MIT
-
-## English
-
-geng-skills is a pre-submission research-integrity **self-check** skill for AI assistants (Claude Code, Codex,
-OpenCode, Cursor, GitHub Copilot…). It reads LaTeX (`.tex` or a project folder) and Word (`.docx`) papers and
-produces a PDF report. Deterministic scripts flag candidate problems; the AI model reviews each one (including
-looking at the images) and writes the verdicts. Nothing in the report is a finding of misconduct.
-
-What it checks:
-
-- **Numbers in tables and text**: terminal-digit uniformity, Benford's law, perfect arithmetic sequences,
-  duplicated data blocks and rows, GRIM and SPRITE-lite (on request). Reference-list years and page numbers are
-  excluded from the digit statistics.
-- **Reported statistics** (new in v1.2): `t(28) = 2.20, p = .036`, `F(2, 57) = …`, `r(48) = …`, `χ2(1) = …` and
-  `z = …` are recomputed from the statistic and degrees of freedom, statcheck-style, allowing for rounding.
-  A flipped significance decision is high risk; a result that only matches a one-tailed test is low. Chinese
-  full-width and LaTeX notation are supported. A pile-up of exact p values just below .05 is reported as a weak
-  p-hacking signal.
-- **Text and references** (new in v1.2): tortured phrases left by paraphrasing tools ("profound learning" for
-  deep learning), citation numbers beyond the reference list, uncited and duplicated entries, undefined LaTeX
-  `\cite` keys. With `--verify-refs` (only after the user agrees) DOIs are checked on the Crossref API: DOI not
-  found, DOI that belongs to a different title, cited work with a retraction or expression-of-concern notice.
-  This helps catch fabricated (hallucinated) references.
-- **Consistency between numbers** (new in v1.3): `M = 3.47, SD = 1.20, n = 20` in the text gets **GRIM and
-  GRIMMER** tests when the nearby text says the variable is integer-valued (Likert/rating scale, counts). It is only
-  flagged if it is impossible under every reading (item mean or total, sample or population SD). A number in a
-  sentence that cites a table, found in no table while a table holds the same digits with two neighbours swapped
-  (95.3 vs 93.5), is flagged as a likely typo. `geng_check.py grimmer` runs GRIMMER by hand.
-- **Raw data files** (new in v1.3): pass the `.xlsx` / `.csv` behind the paper with `--data-file`. Columns get
-  terminal-digit tests (only when their range is wide enough), the sheet gets Benford, and identical rows with
-  decimals, identical columns and repeated runs in continuous columns are reported. ID columns are skipped, and
-  rows of Likert answers that happen to match are not flagged.
-- **Comparison methods / baselines** (new in v1.4): comparison tables are re-read with their markup. Bold values
-  that are not the best of their column, F1 outside [min(P, R), max(P, R)] or far from 2PR/(P+R), bounded metrics
-  above 100 %, the same cited baseline with different values in two tables, and improvement claims ("improves …
-  by 3.2 %", "提升了 3.2 个百分点") that no pair of table rows reproduces are flagged. A baseline dossier
-  (`findings.baselines.json`) lists every baseline with its values, its citation resolved to the reference entry,
-  retrieval links, the dataset statistics claimed in the text, and code/data links; **the AI then retrieves the cited
-  papers itself** and checks each number against the original (same dataset, split, metric and setting).
-  With `--fetch-baselines` (only after the user agrees) the cited papers are looked up on arXiv, OpenAlex and
-  Crossref, open full text is cached in `baseline_sources/`, and the script reports values not found in or
-  different from the source (high when the paper reports the baseline worse than its source), method names
-  missing from the cited work, cited baselines that cannot be found anywhere (possibly fabricated), the
-  proposed method's own numbers appearing in a cited paper, and dead code/data links. Disclosed re-runs (†,
-  table notes, "we re-implemented …") are downgraded to info. The report gets a "对比方法核查" table from the
-  model's `baselineVerdicts`.
-- **Images**: every figure is extracted; byte-identical files, the same image inserted twice, and (new in v1.2)
-  perceptual-hash near-duplicates: figures are split into panels and photo-like panels are compared under
-  8 rotations/mirrorings, so resized, re-saved, cropped, rotated or mirrored reuse is found. Side-by-side preview
-  images are written for the model to inspect.
-
-Install by telling your AI assistant:
-
-> **Install the skill at https://github.com/HoneyMeta/geng-skills**
-
-Then: **"Use geng-skills to check my paper for data and image integrity problems"** (add "and verify the
-references online" to allow Crossref lookups, "and check the compared methods against their original papers
-online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to check the data file too).
-Optional dependencies: `pip install -r requirements.txt`.
-
-Limits: image comparison is within the paper only (no cross-paper database such as ImageTwin or Proofig);
-p-value recomputation needs the full statistic and degrees of freedom in the text; online verification only
-covers works registered with Crossref, so "not found" means "check by hand", not "does not exist". Baseline
-verification only covers baselines that cite a reference; paywalled papers, scanned PDFs and numbers shown only
-in figures cannot be checked by the script, and text extracted from PDFs loses table structure, so a "differs
-from source" signal always needs a look at the original.
