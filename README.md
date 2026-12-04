@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/github/license/HoneyMeta/geng-skills?style=flat-square)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/HoneyMeta/geng-skills?style=flat-square)](https://github.com/HoneyMeta/geng-skills/commits)
 
-**中文** · [English](README_EN.md)
+**中文** · [English](README_EN.md) · [Gitee 镜像](https://gitee.com/honeymeta/geng-skills)
 
 [安装](#-安装) · [使用](#-使用) · [能查什么](#-能查什么) · [检查项一览](#-检查项一览) · [限制](#️-限制)
 
@@ -43,6 +43,8 @@
 本 skill 面向 AI 编程助手（Claude Code / Codex / OpenCode / Cursor / GitHub Copilot 等）。直接对你的 AI 说：
 
 > **安装 https://github.com/HoneyMeta/geng-skills 这个技能**
+
+国内连 GitHub 不稳定时，把地址换成 Gitee 镜像（内容与 GitHub 同步）：**安装 https://gitee.com/honeymeta/geng-skills 这个技能**。
 
 AI 会把本仓库拉取到它的 skills 目录，装好后重启客户端即可生效。
 也可以手动用通用的 skills 安装器：`npx skills add HoneyMeta/geng-skills`。
