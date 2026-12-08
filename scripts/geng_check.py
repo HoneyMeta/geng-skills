@@ -16,7 +16,9 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
           （同时重算正文报告的 t/F/r/χ2/z 检验 p 值、检查 p 值在 0.05 下方堆积、扭曲短语、
           参考文献编号/重复；加 --verify-refs 时联网到 Crossref 核对 DOI、撤稿声明；
           v1.4 起还做对比方法核查：对比表加粗/指标自洽/提升幅度，写出 baselines.json 档案，
-          加 --fetch-baselines 时联网取回被引对比方法的原文并核对数值）
+          加 --fetch-baselines 时联网取回被引对比方法的原文并核对数值；
+          v1.5 起还做参考文献离线核查（年份/页码/DOI/arXiv/作者–年份引用，写出 references.json 档案）、
+          表格算术（例数与百分比、合计、平均、分组人数）、两组汇总表的 t/χ² 重算、图表编号与交叉引用）
   images  从 .docx / .tex / 目录抽取所有图片 + 生成清单 manifest.json（可选缩略图拼版）
   grim    GRIM 自洽检验：给定 均值/样本量/小数位（可选题目数），判断报告均值在数学上是否可能
   sprite  SPRITE-lite：给定 均值/标准差/样本量/取值上下界，判断报告标准差在数学上是否可能
@@ -57,9 +59,12 @@ if _SCRIPT_DIR not in sys.path:
 
 import baseline_check  # noqa: E402
 import consistency_check  # noqa: E402
+import numbering_check  # noqa: E402
 import rawdata_check  # noqa: E402
+import reference_audit  # noqa: E402
 import refs_check  # noqa: E402
 import stats_check  # noqa: E402
+import table_math_check  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 数字解析
@@ -861,6 +866,11 @@ def run_consistency_checks(full_text, number_text, tables, source_label):
 RAW_DATA_HELPERS = {"terminal": check_terminal_digits, "benford": check_benford, "blocks": check_duplicate_blocks}
 BASELINE_HELPERS = {"tabular_re": LATEX_TABULAR_RE, "skip_args": _skip_latex_args, "strip_latex": _strip_latex,
                     "noise_re": LATEX_NOISE_CMD_RE}
+REFERENCE_TYPES = {"reference_year_implausible", "reference_pages_implausible", "reference_doi_malformed",
+                   "reference_doi_publisher_mismatch", "reference_arxiv_inconsistent"}
+NUMBERING_TYPES = {"figure_table_ref_missing", "caption_number_duplicate", "caption_number_gap", "caption_never_referenced",
+                   "duplicate_caption_text", "broken_field_reference", "undefined_label_reference", "duplicate_label",
+                   "float_label_unreferenced"}
 BASELINE_TYPES = {"best_marked_not_best", "metric_inconsistent", "baseline_value_inconsistent", "improvement_claim_mismatch",
                   "baseline_value_not_in_source", "baseline_value_differs_from_source", "baseline_name_not_in_source",
                   "cited_baseline_not_found", "baseline_source_abstract_only", "baseline_newer_than_paper",
@@ -904,7 +914,7 @@ def load_raw_source(input_path, number_text="", refinfo=None):
 
 def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=None,
             fetch_baselines=False, baseline_fetch=None, baseline_out_dir=None, max_baseline_papers=30,
-            paper_year=None, baseline_pause=1.0):
+            paper_year=None, baseline_pause=1.0, today=None):
     """data 子命令的完整流程：数值取证 + 正文统计量 + 一致性 + 参考文献 + 对比方法核查
     （+ 可选原始数据文件；+ 可选联网取回被引对比方法原文）。"""
     full_text, tables, label = load_source(input_path)
@@ -917,13 +927,25 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     result = run_data_forensics(number_text, tables, label)
     extra = run_text_checks(full_text, refinfo, label, verify_refs=verify_refs, mailto=mailto, fetch=fetch)
     extra += run_consistency_checks(full_text, number_text, tables, label)
+    raw = load_raw_source(input_path, number_text, refinfo)
+    # v1.5：表格算术、两组汇总表 t/χ² 重算、样本量台账、图表编号、参考文献离线核查
+    rich_tables = baseline_check.load_rich_tables(raw, BASELINE_HELPERS)
+    extra += table_math_check.check_table_math(rich_tables, label)
+    extra += table_math_check.check_subgroup_sums(number_text, label)
+    ledger = table_math_check.sample_size_ledger(number_text, rich_tables)
+    extra += stats_check.check_summary_tables(rich_tables, label, chi_square_pvalue)
+    extra += stats_check.check_df_vs_sample(full_text, ledger, label)
+    extra += numbering_check.check_numbering(raw, number_text, label)
+    ref_body = refinfo.get("bodyText", "") if refinfo.get("kind") == "plain" else raw.get("body", "")
+    ref_findings, ref_dossier = reference_audit.audit_references(refinfo.get("entries") or [], ref_body, label, today=today,
+                                                                 kind=refinfo.get("kind", "plain"))
+    extra += ref_findings
     raw_info = []
     for path in data_files or []:
         raw_findings, info = rawdata_check.run_raw_data_checks(path, RAW_DATA_HELPERS)
         extra += raw_findings
         raw_info.append(info)
     # 对比方法核查（离线信号 + 档案；可选联网核对被引原文）
-    raw = load_raw_source(input_path, number_text, refinfo)
     b_findings, dossier = baseline_check.analyze_baselines(raw, full_text, number_text, refinfo, label, BASELINE_HELPERS,
                                                            paper_year=paper_year)
     extra += b_findings
@@ -938,6 +960,15 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     dossier["findingIds"] = [{"id": fd["id"], "type": fd["type"], "severity": fd["severity"], "location": fd["location"]}
                              for fd in findings if fd["type"] in BASELINE_TYPES]
     result["baselines"] = dossier
+    ref_ids = {}
+    for fd in findings:
+        if fd["type"] in REFERENCE_TYPES:
+            ref_ids.setdefault(fd["location"], []).append(fd["id"])
+    for entry in ref_dossier["entries"]:
+        where = f"{label}#参考文献 {entry['key']}" if entry.get("key") else f"{label}#参考文献 第{entry.get('number') or entry['index']}条"
+        entry["findingIds"] = ref_ids.get(where, [])
+    result["references"] = ref_dossier
+    result["sampleSizes"] = ledger
     result["stats"]["comparisonTables"] = len(dossier["tables"])
     result["stats"]["citedBaselines"] = sum(1 for t in dossier["tables"] for b in t["baselines"] if b.get("refs"))
     result["stats"]["baselinesFetchedOnline"] = bool(fetch_baselines)
@@ -945,6 +976,9 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     result["stats"]["reportedTests"] = len(stats_check.extract_reported_tests(full_text))
     result["stats"]["referenceCount"] = len(refinfo.get("entries") or [])
     result["stats"]["referencesVerifiedOnline"] = bool(verify_refs)
+    result["stats"]["referencesWithSignals"] = ref_dossier["withSignals"]
+    result["stats"]["referencesVerifyFirst"] = ref_dossier["verifyFirstCount"]
+    result["stats"]["summaryTablesChecked"] = sum(1 for fd in findings if fd["type"] in ("reported_t_inconsistent", "reported_chi2_inconsistent"))
     result["stats"]["reportedMeans"] = len(consistency_check.extract_reported_means(full_text))
     if raw_info:
         result["stats"]["rawDataFiles"] = raw_info
@@ -1311,6 +1345,29 @@ TYPE_LABELS = {
     "baseline_newer_than_paper": "基线晚于本文",
     "proposed_results_in_cited_work": "本文结果出现在被引文献中",
     "claimed_link_unreachable": "代码/数据链接失效",
+    "reference_year_implausible": "参考文献年份不可能",
+    "reference_pages_implausible": "参考文献页码倒置",
+    "reference_doi_malformed": "DOI 格式错误",
+    "reference_doi_publisher_mismatch": "DOI 与期刊出版社不符",
+    "reference_arxiv_inconsistent": "arXiv 编号与年份矛盾",
+    "author_year_citation_unmatched": "作者–年份引用无对应文献",
+    "citation_year_mismatch": "引用年份与文献不符",
+    "count_percent_mismatch": "例数与百分比对不上",
+    "table_total_mismatch": "合计与各项之和不符",
+    "table_average_mismatch": "平均值算不出来",
+    "subgroup_sum_mismatch": "分组人数与总数不符",
+    "reported_t_inconsistent": "表中 t 值与均值/SD 不符",
+    "reported_chi2_inconsistent": "表中 χ² 与例数不符",
+    "df_exceeds_sample": "自由度超过样本量",
+    "figure_table_ref_missing": "引用了不存在的图表",
+    "caption_number_duplicate": "图表编号重复",
+    "caption_number_gap": "图表编号不连续",
+    "caption_never_referenced": "图表未被正文引用",
+    "duplicate_caption_text": "题注完全相同",
+    "broken_field_reference": "Word 交叉引用失效",
+    "undefined_label_reference": "\\ref 引用了未定义的标签",
+    "duplicate_label": "\\label 重复定义",
+    "float_label_unreferenced": "图表标签未被引用",
 }
 
 
@@ -1345,6 +1402,28 @@ def baseline_summary(data):
     return "；".join(parts) + "。"
 
 
+REFERENCE_VERDICT_COLUMNS = [("ref", "条目"), ("verdict", "判读"), ("source", "来源"), ("comment", "说明")]
+REFERENCE_VERDICTS = ("已核实", "题录有误", "查无此文（疑似虚构）", "引用内容与文献不符", "无法核实")
+
+
+def reference_summary(data, verdicts):
+    """一句话概括参考文献核查（条目数、离线信号、模型核对结果）。"""
+    dossier = data.get("references") or {}
+    if not dossier:
+        return ""
+    parts = [f"共 {dossier.get('entryCount', 0)} 条参考文献（脚本解析出作者和年份的 {dossier.get('parsedCount', 0)} 条）",
+             f"离线信号 {dossier.get('withSignals', 0)} 条",
+             f"建议优先核对 {dossier.get('verifyFirstCount', 0)} 条"]
+    rv = verdicts.get("referenceVerdicts") or []
+    if rv:
+        counts = Counter(str(v.get("verdict", "")) for v in rv)
+        detail = "、".join(f"{k} {counts[k]}" for k in REFERENCE_VERDICTS if counts.get(k)) or "、".join(f"{k} {v}" for k, v in counts.items())
+        parts.append(f"模型已核对 {len(rv)} 条：{detail}")
+    else:
+        parts.append("模型尚未逐条核对（referenceVerdicts 为空）")
+    return "；".join(parts) + "。"
+
+
 def load_json(path):
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -1361,11 +1440,12 @@ def generate_html_report(data, verdicts, out_html, template_path=None):
     findings = data.get("findings", [])
     vmap = {v.get("id"): v for v in verdicts.get("verdicts", [])}
     findings_sorted = sorted(findings, key=lambda f: SEV_ORDER.get(f.get("severity"), 9))
+    numbering_rows = []
     for fd in findings_sorted:
         v = vmap.get(fd.get("id"), {})
         verdict = v.get("verdict", "—")
         comment = v.get("comment", "")
-        rows.append(
+        (numbering_rows if fd.get("type") in NUMBERING_TYPES else rows).append(
             f"<tr class='sev-{_html_escape(fd.get('severity',''))}'>"
             f"<td>{_html_escape(fd.get('id',''))}</td>"
             f"<td>{SEV_LABEL.get(fd.get('severity'),'')}</td>"
@@ -1395,6 +1475,17 @@ def generate_html_report(data, verdicts, out_html, template_path=None):
             for k, _h in BASELINE_VERDICT_COLUMNS)
         baseline_rows.append(f"<tr class='sev-{_html_escape(bv.get('severity', 'info'))}'>{cells}</tr>")
     baseline_head = "".join(f"<th>{h}</th>" for _k, h in BASELINE_VERDICT_COLUMNS)
+    reference_rows = []
+    for rv in verdicts.get("referenceVerdicts", []):
+        cells = "".join(
+            f"<td>{'<b>' if k == 'verdict' else ''}{_html_escape(str(rv.get(k, '') or ''))}{'</b>' if k == 'verdict' else ''}"
+            + (f"<br><small>{SEV_LABEL.get(rv.get('severity'), '')}</small>" if k == "verdict" and rv.get("severity") else "")
+            + "</td>"
+            for k, _h in REFERENCE_VERDICT_COLUMNS)
+        reference_rows.append(f"<tr class='sev-{_html_escape(rv.get('severity', 'info'))}'>{cells}</tr>")
+    reference_head = "".join(f"<th>{h}</th>" for _k, h in REFERENCE_VERDICT_COLUMNS)
+    rsummary = reference_summary(data, verdicts)
+    n_reference_issues = sum(1 for rv in verdicts.get("referenceVerdicts", []) if rv.get("severity") in ("high", "medium", "low"))
     bsummary = baseline_summary(data)
     sev_counts = data.get("severityCounts", {})
     overall = verdicts.get("overallAssessment", "（待模型填写整体结论）")
@@ -1421,13 +1512,14 @@ small{{color:#666}}
 <div class="meta">
 <b>文档：</b>{_html_escape(str(data.get('source','—')))}
 <b>生成时间：</b>{datetime.now().strftime('%Y-%m-%d %H:%M')}
-<b>检测类型：</b>数据完整性 + 统计量与参考文献 + 对比方法核查 + 图像取证（投稿前自检）
+<b>检测类型：</b>数据完整性 + 统计量与表格算术 + 参考文献核查 + 对比方法核查 + 图像取证（投稿前自检）
 </div>
 <div class="cards">
 <div class="card"><div class="n">{sev_counts.get('high',0)}</div>高风险</div>
 <div class="card"><div class="n">{sev_counts.get('medium',0)}</div>中风险</div>
 <div class="card"><div class="n">{sev_counts.get('low',0)}</div>低风险</div>
 <div class="card"><div class="n">{n_baseline_issues}</div>对比方法问题</div>
+<div class="card"><div class="n">{n_reference_issues}</div>参考文献问题</div>
 <div class="card"><div class="n">{len(verdicts.get('imageVerdicts',[]))}</div>图像问题</div>
 </div>
 <div class="overall"><b>整体结论：</b><br>{_html_escape(str(overall))}</div>
@@ -1438,6 +1530,13 @@ small{{color:#666}}
 <p><small>{_html_escape(bsummary) if bsummary else '本次未做对比方法核查。'}</small></p>
 <table><thead><tr>{baseline_head}</tr></thead>
 <tbody>{''.join(baseline_rows) if baseline_rows else '<tr><td colspan=8>未核对对比方法，或模型未写入 baselineVerdicts。</td></tr>'}</tbody></table>
+<h2>参考文献核查（离线信号 + 模型逐条核对）</h2>
+<p><small>{_html_escape(rsummary) if rsummary else '本次未做参考文献核查。'}</small></p>
+<table><thead><tr>{reference_head}</tr></thead>
+<tbody>{''.join(reference_rows) if reference_rows else '<tr><td colspan=4>模型未写入 referenceVerdicts（未逐条核对参考文献）。</td></tr>'}</tbody></table>
+<h2>图表编号与交叉引用（排版类问题，不作为诚信信号）</h2>
+<table><thead><tr><th>ID</th><th>风险</th><th>类型</th><th>位置</th><th>说明 / 统计</th><th>模型判读</th></tr></thead>
+<tbody>{''.join(numbering_rows) if numbering_rows else '<tr><td colspan=6>未发现图表编号或交叉引用问题。</td></tr>'}</tbody></table>
 <h2>图像取证（模型视觉判读）</h2>
 <table><thead><tr><th>图片</th><th>风险</th><th>问题</th><th>说明</th></tr></thead>
 <tbody>{''.join(image_rows) if image_rows else '<tr><td colspan=4>未发现图像问题或未进行图像判读。</td></tr>'}</tbody></table>
@@ -1519,10 +1618,11 @@ def generate_pdf_report(data, verdicts, out_pdf):
     story.append(Spacer(1, 6))
     sev_counts = data.get("severityCounts", {})
     meta = (f"文档：{_html_escape(data.get('source','—'))}　生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}<br/>"
-            f"检测类型：数据完整性 + 统计量与参考文献 + 对比方法核查 + 图像取证（投稿前自检）<br/>"
+            f"检测类型：数据完整性 + 统计量与表格算术 + 参考文献核查 + 对比方法核查 + 图像取证（投稿前自检）<br/>"
             f"风险统计：高 {sev_counts.get('high',0)}　中 {sev_counts.get('medium',0)}　"
             f"低 {sev_counts.get('low',0)}　对比方法问题 "
             f"{sum(1 for bv in verdicts.get('baselineVerdicts', []) if bv.get('severity') in ('high', 'medium', 'low'))}"
+            f"　参考文献问题 {sum(1 for rv in verdicts.get('referenceVerdicts', []) if rv.get('severity') in ('high', 'medium', 'low'))}"
             f"　图像问题 {len(verdicts.get('imageVerdicts',[]))}")
     story.append(Paragraph(meta, base))
     story.append(Spacer(1, 8))
@@ -1537,9 +1637,11 @@ def generate_pdf_report(data, verdicts, out_pdf):
     header = ["ID", "风险", "类型", "位置", "信号说明 / 统计", "模型判读"]
     table_data = [[Paragraph(h, base) for h in header]]
     findings_sorted = sorted(data.get("findings", []), key=lambda f: SEV_ORDER.get(f.get("severity"), 9))
+    numbering_data = [[Paragraph(h, base) for h in header]]
     for fd in findings_sorted:
         v = vmap.get(fd.get("id"), {})
         stat = json.dumps(fd.get("stat", {}), ensure_ascii=False)
+        target = numbering_data if fd.get("type") in NUMBERING_TYPES else table_data
         cells = [
             _html_escape(fd.get("id", "")), SEV_LABEL.get(fd.get("severity"), ""),
             _html_escape(type_label(fd.get("type", ""))) + "<br/><font size=6 color='#666'>" + _html_escape(fd.get("type", "")) + "</font>",
@@ -1547,7 +1649,7 @@ def generate_pdf_report(data, verdicts, out_pdf):
             _html_escape(fd.get("explanation", "")) + "<br/><font size=6 color='#666'>" + _html_escape(stat[:300]) + "</font>",
             "<b>" + _html_escape(str(v.get("verdict", "—"))) + "</b><br/>" + _html_escape(v.get("comment", "")),
         ]
-        table_data.append([Paragraph(c, base) for c in cells])
+        target.append([Paragraph(c, base) for c in cells])
     if len(table_data) == 1:
         table_data.append([Paragraph("未检出数据异常信号。", base)] + [Paragraph("", base)] * 5)
     t = Table(table_data, colWidths=[18 * mm, 10 * mm, 24 * mm, 30 * mm, 60 * mm, 40 * mm], repeatRows=1)
@@ -1589,6 +1691,50 @@ def generate_pdf_report(data, verdicts, out_pdf):
     bt = Table(bdata, colWidths=[14 * mm, 24 * mm, 13 * mm, 22 * mm, 15 * mm, 28 * mm, 18 * mm, 48 * mm], repeatRows=1)
     bt.setStyle(TableStyle(bstyle))
     story.append(bt)
+    story.append(Spacer(1, 10))
+
+    # 参考文献核查表
+    story.append(Paragraph("参考文献核查（离线信号 + 模型逐条核对）", h2))
+    rsummary = reference_summary(data, verdicts)
+    story.append(Paragraph(_html_escape(rsummary) if rsummary else "本次未做参考文献核查。", base))
+    story.append(Spacer(1, 4))
+    rdata = [[Paragraph(h, base) for _k, h in REFERENCE_VERDICT_COLUMNS]]
+    rstyle = [
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]
+    for rv in verdicts.get("referenceVerdicts", []):
+        row = []
+        for k, _h in REFERENCE_VERDICT_COLUMNS:
+            val = _html_escape(str(rv.get(k, "") or ""))
+            if k == "verdict":
+                val = "<b>" + val + "</b>" + (("<br/>风险：" + SEV_LABEL.get(rv.get("severity"), "")) if rv.get("severity") else "")
+            if k == "source":
+                val = "<font size=6>" + val + "</font>"
+            row.append(Paragraph(val, base))
+        rdata.append(row)
+        if rv.get("severity") in sev_bg:
+            rstyle.append(("BACKGROUND", (0, len(rdata) - 1), (-1, len(rdata) - 1), colors.HexColor(sev_bg[rv["severity"]])))
+    if len(rdata) == 1:
+        rdata.append([Paragraph("模型未写入 referenceVerdicts（未逐条核对参考文献）。", base)] + [Paragraph("", base)] * 3)
+        rstyle.append(("SPAN", (0, 1), (-1, 1)))
+    rt = Table(rdata, colWidths=[62 * mm, 26 * mm, 40 * mm, 54 * mm], repeatRows=1)
+    rt.setStyle(TableStyle(rstyle))
+    story.append(rt)
+    story.append(Spacer(1, 10))
+
+    # 图表编号
+    story.append(Paragraph("图表编号与交叉引用（排版类问题，不作为诚信信号）", h2))
+    if len(numbering_data) == 1:
+        numbering_data.append([Paragraph("未发现图表编号或交叉引用问题。", base)] + [Paragraph("", base)] * 5)
+    nt = Table(numbering_data, colWidths=[18 * mm, 10 * mm, 24 * mm, 30 * mm, 60 * mm, 40 * mm], repeatRows=1)
+    nt.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]))
+    story.append(nt)
     story.append(Spacer(1, 10))
 
     # 图像表
@@ -1639,11 +1785,22 @@ def cmd_data(args):
         if not os.path.isfile(path):
             raise SystemExit(f"找不到原始数据文件: {path}")
     out_dir = os.path.dirname(os.path.abspath(args.out))
+    today = None
+    if args.today:
+        try:
+            today = datetime.strptime(args.today, "%Y-%m-%d").date()
+        except ValueError:
+            raise SystemExit(f"--today 需要 YYYY-MM-DD 格式：{args.today}")
     result = analyze(args.input, verify_refs=args.verify_refs, mailto=args.mailto, data_files=args.data_file,
                      fetch_baselines=args.fetch_baselines, baseline_out_dir=out_dir,
-                     max_baseline_papers=args.max_baseline_papers, paper_year=args.paper_year)
+                     max_baseline_papers=args.max_baseline_papers, paper_year=args.paper_year, today=today)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
+    refs_dossier = result.get("references") or {}
+    rpath = args.references_out or os.path.splitext(args.out)[0] + ".references.json"
+    if args.references_out or refs_dossier.get("entries"):
+        with open(rpath, "w", encoding="utf-8") as f:
+            json.dump(refs_dossier, f, ensure_ascii=False, indent=2)
     dossier = result.get("baselines") or {}
     bpath = args.baselines_out or os.path.splitext(args.out)[0] + ".baselines.json"
     if args.baselines_out or dossier.get("tables") or dossier.get("links") or dossier.get("datasetClaims"):
@@ -1656,6 +1813,11 @@ def cmd_data(args):
     print(f"       风险：高 {sc.get('high',0)} / 中 {sc.get('medium',0)} / 低 {sc.get('low',0)}")
     print(f"       正文统计检验 {result['stats']['reportedTests']} 处已重算 p 值；参考文献 {result['stats']['referenceCount']} 条"
           + ("（已联网核对）" if result['stats']['referencesVerifiedOnline'] else "（未联网核对，可加 --verify-refs）"))
+    if refs_dossier.get("entries"):
+        print(f"       参考文献离线核查：{refs_dossier.get('withSignals', 0)} 条有信号，建议优先核对 {refs_dossier.get('verifyFirstCount', 0)} 条"
+              f" -> 档案 {rpath}")
+    if result.get("sampleSizes"):
+        print(f"       样本量台账 {len(result['sampleSizes'])} 处（findings.json 的 sampleSizes），请对照摘要、方法、结果和表头核对")
     for info in result["stats"].get("rawDataFiles", []):
         sheets = "、".join(f"{s['sheet']}（{s['rows']} 行 / {s['numericColumns']} 个数值列）" for s in info["sheets"])
         print(f"       原始数据 {info['file']}：{sheets}")
@@ -1743,6 +1905,8 @@ def main():
     p.add_argument("--max-baseline-papers", type=int, default=30, help="--fetch-baselines 最多检索的被引文献篇数，默认 30")
     p.add_argument("--baselines-out", help="对比方法档案输出路径，默认 <out 文件名>.baselines.json")
     p.add_argument("--paper-year", type=int, help="本文年份（用于提示晚于本文的对比方法；LaTeX 的 \\date 里有年份时自动读取）")
+    p.add_argument("--references-out", help="参考文献核查档案输出路径，默认 <out 文件名>.references.json")
+    p.add_argument("--today", help="核查参考文献年份时用的“今天”（YYYY-MM-DD），默认系统日期；测试或复现旧报告时用")
     p.set_defaults(func=cmd_data)
 
     p = sub.add_parser("images", help="抽取图片 + 生成清单")

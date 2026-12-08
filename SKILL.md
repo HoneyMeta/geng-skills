@@ -1,9 +1,11 @@
 ---
 name: geng-skills
 description: >-
-  论文投稿前的科研诚信自检（self-check）。从【数值数据异常】【报告统计量】【参考文献】【对比方法】【图像 PS 痕迹】
+  论文投稿前的科研诚信自检（self-check）。从【数值数据异常】【报告统计量】【表格算术】【参考文献】【对比方法】【图像 PS 痕迹】
   几个方向，检查 LaTeX / Word 论文中的常见问题信号——末位数字异常、Benford 偏离、等差数列、重复数据块/行、
   GRIM/GRIMMER 均值与标准差不自洽、正文与表格数字不一致、原始数据（xlsx/csv）中的重复行列与末位异常、t/F/r/χ2/z 检验的 p 值对不上、p 值在 0.05 下方堆积、扭曲短语、引用编号与参考文献不符、
+  表格里 n(%) 与样本量对不上、合计/均值算不出来、分组人数加起来不等于总数、两组比较表（均值±SD、n(%)）的 t/χ2 按汇总数据重算不符、自由度超过样本量、
+  参考文献年份/页码/DOI/arXiv 编号自相矛盾、作者–年份引用对不上（并由模型逐条联网核对可疑文献是否真实存在）、图表编号重复/跳号/引用了不存在的图表，
   虚构/错误 DOI 和被撤稿文献（可选联网）；对比表里加粗却不是最优、P/R/F1 自相矛盾、提升幅度算不出来，
   并由模型亲自检索被引的对比方法（baseline）原文，核对基线数值是否被压低、引用是否张冠李戴、文献是否虚构、
   代码链接是否失效（可选联网取回原文）；以及图片的复制重用（含旋转/镜像/缩放后的近重复）、拼接、
@@ -26,6 +28,7 @@ compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺�
 - 用户想在投稿/送审前做一次科研诚信自查。
 - 用户想要一份数据完整性 + 图像取证的 PDF 报告。
 - 用户想确认对比实验里引用的基线数值是否与原文一致、有没有虚报（v1.4：对比方法核查）。
+- 用户想确认参考文献是否真实存在、题录是否正确，或检查临床/社科论文里两组比较表的数字算不算得上（v1.5）。
 
 ## 核心原则（务必遵守）
 
@@ -75,6 +78,28 @@ LaTeX 多文件工程请直接把**主 .tex** 传给 `--input`（会自动展开
 - `text_table_mismatch`（medium）：提到表格的句子里有个数（如 95.3）在所有表格里都找不到，而表格里恰有相邻两位对调的数（93.5），
   多为抄写笔误；请作者核对哪个是对的。
 
+**表格算术与样本量（v1.5，离线）**——详见 [references/data_red_flags.md](references/data_red_flags.md) 第 17–19 节：
+- `count_percent_mismatch`：`24(51.1)` 这类 n(%) 单元格，按表头/分组的 n（或 `24/47(51.1)` 里写明的分母）算出来的百分比对不上
+  （已容忍四舍五入和截尾），同一张表 ≥3 处对不上为 high。`impliedN` 给出能让这个百分比成立的样本量——
+  若正好是"该组 n 减去缺失值"且表注说明了按有效样本计算，判"可解释"。
+- `table_total_mismatch`（medium）：标"合计/总计/Total"的行或列不等于各项之和；构成比（%）列只在合计写 100 时检查；
+  表头写"多选"的不查；有小计行时按小计核对。
+- `table_average_mismatch`（low）：标"平均/均值/Mean"的行或列不等于各项均值（"加权"、描述统计里的 SD/最小值/最大值不查）。
+- `subgroup_sum_mismatch`（medium）：正文"共纳入 120 例……男 70 例、女 52 例"、"分为两组，每组 45 例"这类分组人数加起来不等于总数；
+  句子里写了剔除/失访/脱落的不查。
+- `reported_t_inconsistent` / `reported_chi2_inconsistent`：两组比较表（均值 ± SD + 两组 n，或 n(%) 两行两列）按汇总数据重算
+  t（Student 与 Welch 都试）或 χ2（Pearson 与 Yates 都试），报告值落在所有合理读法之外才报；
+  重算改变显著性结论时为 high，否则 medium。若把"±"后面的数当成标准误（SE）才对得上，会给 info 并写 `fitsIfSE`——
+  请核对表注是 SD 还是 SE。表里 P 列与报告统计量对不上时另给 `reported_p_inconsistent`。
+- `df_exceeds_sample`（medium）：正文 `t(df)`、`F(df1, df2)` 的自由度超过了全文能找到的最大样本量。
+- `sampleSizes`：findings.json 里的**样本量台账**——全文和表头出现的每个 n（总数/分组/剔除）及所在句子。请你对照摘要、方法、
+  结果、表头看样本量前后是否一致（如摘要 120 例、方法 118 例、表头 n=60+62），脚本不对台账下结论。
+
+**图表编号与交叉引用（v1.5，离线，排版类）**：`figure_table_ref_missing`（正文"见图 5"但没有图 5）、`caption_number_duplicate`、
+`caption_number_gap`（图 1、2、4）、`caption_never_referenced`、`duplicate_caption_text`、`broken_field_reference`
+（Word 里"错误！未找到引用源"）；LaTeX 另查 `undefined_label_reference`、`duplicate_label`、`float_label_unreferenced`。
+这些最高 medium，在报告里单独成节，**不作为诚信信号**；只提醒作者修正。
+
 **原始数据文件（可选，先问用户有没有）**：如果用户有论文背后的原始数据（`.xlsx / .csv / .tsv`），一起传进来：
 ```
 python scripts/geng_check.py data --input <...> --out findings.json --data-file raw.xlsx [--data-file other.csv]
@@ -106,6 +131,35 @@ python scripts/geng_check.py sprite --mean 2.0 --sd 3.0 --n 20 --min 1 --max 7
 ```
 手动的 GRIM / GRIMMER / SPRITE-lite 是"失误无法解释"的数学不可能型硬信号（前提是数据确为整数/有界），发现不一致按 high 处理。
 GRIM 输出 `informative=false` 时（n×题数 ≥ 10^小数位）任何均值都能通过，不要把"通过"当作证据。
+
+### 步骤 1b · 参考文献离线信号（v1.5，自动）
+
+`data` 会逐条解析参考文献（作者、年份、题名、刊名、卷期页、DOI、arXiv 编号），在 `findings.json` 旁写出**参考文献核查档案**
+`<out 文件名>.references.json`（也在 findings.json 的 `references` 字段）。离线信号：
+- `reference_year_implausible`（medium）：年份晚于今天（已注明 in press / 待发表的允许晚一年）。复现旧报告时用 `--today YYYY-MM-DD`。
+- `reference_pages_implausible`（low）：起止页倒置或跨度不合常理。
+- `reference_doi_malformed`（medium）：DOI 格式不可能成立（前缀不是 10.xxxx、含空格或中文标点）。
+- `reference_doi_publisher_mismatch`（medium）：刊名是某出版社的期刊（如 IEEE Trans.），DOI 却是另一家出版社的前缀（如 10.1016 Elsevier）。
+- `reference_arxiv_inconsistent`（low；编号不可能存在时 medium）：arXiv 编号的年月与条目年份矛盾，或编号本身不可能存在。
+- `author_year_citation_unmatched`（medium）：作者–年份制论文里，正文 `Smith et al. (2021)`、`(Smith, 2021)`、`张三等（2021）`
+  在参考文献里找不到这个作者（全文 ≥5 处作者–年份引用且 ≥5 条能解析的条目时才查）。
+- `citation_year_mismatch`（low）：作者对得上但年份对不上。
+
+档案里每条文献有 `signals`、`citedIn`（引用它的正文句子）、`priority` / `priorityRank`、`verifyFirst`、`stockNames`
+（作者全是 Smith、Doe、张三、李四这类示例/占位人名，只作排序参考）以及 `retrieval` 检索链接
+（doi.org、arXiv、Crossref、Google Scholar、百度学术、CNKI）。
+
+### 步骤 1d · 模型逐条核对参考文献（v1.5，需联网，先征得用户同意）
+
+虚构引用（尤其是 AI 写作工具编出来的"看起来很像"的文献）是现在最常见的诚信问题之一，离线规则抓不全。
+征得用户同意后，**用你自己的网页检索/抓取工具**核对 `verifyFirst=true` 的条目（≤40 条时就是全部；多于 40 条时为有离线信号的条目加优先级前 20），
+详见 [references/reference_red_flags.md](references/reference_red_flags.md)：
+1. 按 `retrieval` 里的链接或题名检索，找到**出版社页面、DOI 落地页、arXiv、CNKI/万方/百度学术、作者主页**等一手来源。
+2. 逐项比对作者、题名、刊名、年份、卷期页、DOI；再看 `citedIn` 句子说的内容与该文献是否相符。
+3. 判读为：`已核实` / `题录有误`（文献存在但作者、年份、卷期、DOI 等写错）/ `查无此文（疑似虚构）`（多个检索源都找不到，
+   或 DOI 指向完全不同的文章）/ `引用内容与文献不符`（文献存在，但正文说它得出的结论它没有）/ `无法核实`（检索不到但不能排除存在，如内部报告、未上网的中文图书）。
+4. 写进 `verdicts.json` 的 `referenceVerdicts`（见步骤 3）。**"已核实"必须在 `source` 里写你实际打开过的链接，不能凭记忆**；
+   凭印象"应该有这篇"不算核实，写"无法核实"。不联网时整段跳过，在整体结论里说明"参考文献未逐条联网核对"。
 
 ### 步骤 1c · 对比方法核查（Baseline verification，v1.4）
 
@@ -180,31 +234,41 @@ LaTeX 的 PDF 矢量图在装了 PyMuPDF 时会渲染出 `*.preview.png`，看�
      "reportedHere": "91.2", "reportedInSource": "93.0 (Table 3, arXiv v2)", "source": "https://arxiv.org/abs/…",
      "verdict": "基线被压低|一致|基线被抬高|设置不同（不可直接比）|原文无此结果|引用张冠李戴|无法核实",
      "severity": "high|medium|low|info", "comment": "依据：原文哪张表、什么设置"}
+  ],
+  "referenceVerdicts": [
+    {"ref": "[7] Smith J, et al. 2021", "verdict": "已核实|题录有误|查无此文（疑似虚构）|引用内容与文献不符|无法核实",
+     "source": "https://doi.org/…（实际打开过的链接）", "severity": "high|medium|low|info", "comment": "哪一项不符、在哪里查的"}
   ]
 }
 ```
 `verdicts[].id` 对应 `findings.json` 里的 finding id。未列出的 finding 视为"未单独判读"。
 `baselineVerdicts` 每个核对过的对比方法一行（一致的也写，severity 用 info），数据集描述、代码链接问题也可以写在这里（`table` 写"正文"）。
+`referenceVerdicts` 每条核对过的文献一行：已核实用 info；题录有误一般 low（DOI 指错文章为 medium）；
+查无此文（疑似虚构）为 high；引用内容与文献不符为 medium；无法核实为 info。
 
 ### 步骤 4 · 生成报告
 ```
 python scripts/geng_check.py report --findings findings.json --verdicts verdicts.json --out report.pdf
 ```
-得到 `report.pdf`（含中文字体、风险分级表、对比方法核查表、图像判读表、整体结论、免责声明）。
+得到 `report.pdf`（含中文字体、风险分级表、参考文献核查表、对比方法核查表、图表编号（排版类）表、图像判读表、整体结论、免责声明）。
 无 reportlab 时自动产出 `report.html`。报告格式见 [references/report_format.md](references/report_format.md)。
 
 ## 严重度判读尺度（建议）
 
 - **high**：跨样本重复数据块/重复行（≥3 个数值，原始数据里含小数的重复行）、末位数字极端偏斜（p<1e-6）、已确认是整数数据的 GRIM/GRIMMER 不一致、SPRITE-lite 标准差不可能、
-  报告 p 值的显著性结论与统计量矛盾、引用了已撤稿论文、
+  报告 p 值的显著性结论与统计量矛盾、按汇总数据重算 t/χ2 改变了显著性结论、同一张表 ≥3 处 n(%) 对不上、
+  经联网核对查无此文（疑似虚构）的参考文献、引用了已撤稿论文、
   对比方法的数值经核对原文确认被压低且未声明重新运行、本文结果与被引文献的结果雷同且非本人前作、
   图片像素级重复使用或同一图片代表不同条件（含旋转/镜像后再用）→ 强烈建议复核。
 - **medium**：完美等差数列、Benford 显著偏离、两个数值完全相同的重复行（如消融表两行一致）、可疑拼接缝、
   p 值与统计量不符、多个扭曲短语、DOI 不存在或与标题不符、正文引用编号超出参考文献列表、
   正文与表格数字对调、原始数据两列完全相同、加粗的不是最优、F1 超出 P/R 范围、同一基线跨表数值不同、
-  基线数值在原文找不到、被引基线文献查无此文、声称可获取的代码链接失效 → 需要解释。
+  基线数值在原文找不到、被引基线文献查无此文、声称可获取的代码链接失效、
+  表格合计对不上、分组人数之和不等于总数、自由度超过样本量、t/χ2 重算不符但不改变结论、
+  参考文献年份晚于今天、DOI 格式错误或与刊物出版社不符、作者–年份引用在文献列表里找不到、引用内容与文献不符 → 需要解释。
 - **low / info**：小数位异常不一致、轻度偏离，多半有正当原因（如去尾零），提醒留意即可；
-  提升幅度对不上、设置不同但未注明、只拿到摘要的基线、已声明复现的基线数值不同。
+  提升幅度对不上、设置不同但未注明、只拿到摘要的基线、已声明复现的基线数值不同、
+  表格均值行对不上、参考文献页码/arXiv 年份矛盾、引用年份笔误、题录小错；图表编号类问题一律只作排版提醒。
 
 不要仅因为"数据很整齐""图片很干净"就判高风险；也不要放过"不小心无法解释"的硬信号——
 这正是耿同学的判断准则：图片可能误用，但不可能"不小心 PS"；数据相似到那种程度，也不是失误能解释的。
@@ -213,7 +277,11 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 
 - 图像只做**篇内**比对（本文档内图片之间），不做跨论文/全库比对（那需要外部数据库，如 ImageTwin、Proofig）。
   近重复检测只看照片类子图；子图内部的局部克隆（一小块区域被复制）仍要靠看图。
-- p 值重算只覆盖正文中写全统计量和自由度的检验；表格里的统计量、只写 `p < 0.05` 的结果无法检查。
+- p 值重算只覆盖正文中写全统计量和自由度的检验，以及能认出两组和各组 n 的比较表（均值 ± SD 或 n(%)，两组）；
+  多组方差分析表、配对 t 检验、只写 `p < 0.05` 的结果无法检查。配对设计的表会被当成独立样本重算——遇到配对/自身前后对照请判"可解释"。
+- 表格算术只在表头/行名写明"合计/平均/n="时检查；百分比的分母按表头 n 推断，按有效样本或亚组算的会给出 `impliedN` 供你判断。
+- 参考文献解析对中文、GB/T 7714、APA、IEEE、Vancouver 常见格式是尽力而为；格式不规范的条目可能解析不出作者或年份（`parsed=false`），
+  这些条目不触发离线信号，但仍在档案里供你核对。离线规则抓不到"格式完美但根本不存在"的文献，那要靠步骤 1d 联网核对。
 - Crossref 收录以外的文献（多数中文期刊、书籍、学位论文、网页）联网也核对不了，查不到≠不存在。
 - 数据检查依赖能从 docx 表格 / LaTeX `tabular` 中解析出数值；图片里的数据、公式渲染的数值无法读取。
 - 正文 GRIM/GRIMMER 只覆盖同一句里写明 n 的报告；正文与表格的比对只抓相邻数字对调这类笔误，不判断数字含义。

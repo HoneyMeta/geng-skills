@@ -22,9 +22,11 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.4: baseline verification.** Bold values that are not the best, P/R/F1 that contradict each other,
-> claimed gains that no pair of table rows reproduces; the AI can also fetch the cited papers and check each
-> baseline number against the original. [Read more →](#-what-it-checks)
+> **New in v1.5: reference verification and table arithmetic.** The AI checks the riskiest references online one by
+> one (does the work exist, is the entry right, does it say what the paper claims), after an offline pass that flags
+> years in the future, DOIs whose prefix belongs to another publisher, impossible arXiv ids and author–year citations
+> with no matching entry. Two-group comparison tables (mean ± SD, n (%)) get **t and χ² recomputed from the summary
+> data**, and percentages, totals and group sizes that do not add up are flagged. [Read more →](#-what-it-checks)
 
 > The name honours 耿同学 (Geng), whose public investigations of research misconduct inspired this tool. It is
 > meant for authors checking their own work, never for hiding misconduct.
@@ -52,7 +54,7 @@ Install by telling your AI assistant:
 > **Install the skill at https://github.com/HoneyMeta/geng-skills**
 
 Then: **"Use geng-skills to check my paper for data and image integrity problems"** (add "and verify the
-references online" to allow Crossref lookups, "and check the compared methods against their original papers
+references online" to let the AI look up the references itself and, with `--verify-refs`, query Crossref, "and check the compared methods against their original papers
 online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to check the data file too).
 Optional dependencies: `pip install -r requirements.txt`.
 
@@ -71,6 +73,26 @@ Optional dependencies: `pip install -r requirements.txt`.
   `\cite` keys. With `--verify-refs` (only after the user agrees) DOIs are checked on the Crossref API: DOI not
   found, DOI that belongs to a different title, cited work with a retraction or expression-of-concern notice.
   This helps catch fabricated (hallucinated) references.
+- **Table arithmetic and two-group tables** (new in v1.5): `24 (51.1)` cells whose percentage cannot come from the
+  group's n (the n values that would fit are listed), total rows/columns that are not the sum of their parts
+  (multiple-choice tables and percentage columns not totalling 100 are skipped), mean rows that are not the mean,
+  and group sizes in the text that do not add up to the total ("120 patients … 45 in each group"). Two-group
+  comparison tables are recomputed from the summary data: **t** from mean ± SD and the two n (Student and Welch) and
+  **χ²** from 2×2 counts (Pearson and Yates), allowing for rounding; only values outside every reading are flagged,
+  and a flipped significance decision is high risk. A value that only fits if `±` is a standard error gets a
+  separate info note. Degrees of freedom larger than any sample size in the paper are flagged, and a **sample-size
+  ledger** (`sampleSizes`: every n with its sentence) lets the AI compare the abstract, methods, results and tables.
+- **Reference verification** (new in v1.5): every entry is parsed offline (GB/T 7714, APA, IEEE, Vancouver,
+  best effort) and checked for years after today, reversed page ranges, malformed DOIs, **DOI prefixes that belong
+  to a different publisher** than the journal (an IEEE journal with an Elsevier DOI), arXiv ids that contradict the
+  year or cannot exist, and author–year citations (`Smith et al. (2021)`, `张三等（2021）`) with no matching entry or
+  a different year. The dossier (`findings.references.json`) ranks the entries for checking and gives retrieval
+  links; **the AI then verifies them online** with its own search tools and records 已核实 (verified, with the URL it
+  opened) / 题录有误 (entry wrong) / 查无此文 (not found, possibly fabricated) / 引用内容与文献不符 (misattributed) /
+  无法核实 (cannot verify) in `referenceVerdicts`.
+- **Figure and table numbering** (new in v1.5, layout only): references to figures or tables that do not exist,
+  duplicate or skipped caption numbers, captions never referenced, Word's "Error! Reference source not found",
+  undefined or duplicate LaTeX labels. Reported in a separate section, not as integrity signals.
 - **Consistency between numbers** (new in v1.3): `M = 3.47, SD = 1.20, n = 20` in the text gets **GRIM and
   GRIMMER** tests when the nearby text says the variable is integer-valued (Likert/rating scale, counts). It is only
   flagged if it is impossible under every reading (item mean or total, sample or population SD). A number in a
@@ -102,7 +124,9 @@ Optional dependencies: `pip install -r requirements.txt`.
 ## ⚠️ Limits
 
 Image comparison is within the paper only (no cross-paper database such as ImageTwin or Proofig);
-p-value recomputation needs the full statistic and degrees of freedom in the text; online verification only
+p-value recomputation needs the full statistic and degrees of freedom in the text, or a two-group table with known
+group sizes (multi-group ANOVA tables and paired t tests are not covered); offline reference checks cannot catch a
+well-formatted reference to a work that does not exist, which is what the AI's online check is for; Crossref verification only
 covers works registered with Crossref, so "not found" means "check by hand", not "does not exist". Baseline
 verification only covers baselines that cite a reference; paywalled papers, scanned PDFs and numbers shown only
 in figures cannot be checked by the script, and text extracted from PDFs loses table structure, so a "differs

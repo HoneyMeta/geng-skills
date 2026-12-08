@@ -1,5 +1,55 @@
 # Changelog
 
+## 1.5.0 (2026-12-08)
+
+- Reference verification, new module `scripts/reference_audit.py`, always run by `data` (offline):
+  - every reference entry is parsed (authors, year, title, venue, volume/issue/pages, DOI, arXiv id; GB/T 7714,
+    APA, IEEE, Vancouver and Chinese entries, best effort);
+  - findings `reference_year_implausible` (year after today; in press / 待刊 may be one year ahead),
+    `reference_pages_implausible` (end page before start page, `1123-35` expanded), `reference_doi_malformed`,
+    `reference_doi_publisher_mismatch` (venue of one publisher, DOI prefix of another: IEEE, ACM, Nature, Science,
+    PNAS, PLOS, Frontiers, APS, JAMA, NEJM, Springer LNCS, MDPI, Elsevier), `reference_arxiv_inconsistent`
+    (entry year before the arXiv id's year, or an impossible id), `author_year_citation_unmatched`
+    (`Smith et al. (2021)`, `(Smith & Lee, 2021; Wang, 2019)`, `张三等（2021）` with no matching author; only in
+    author-year documents) and `citation_year_mismatch`;
+  - a reference dossier in `findings.json` (`references`) and `<out>.references.json` (`--references-out`): parsed
+    fields, signals, citing sentences, priority and `verifyFirst` (all entries up to 40, else the top 20 plus every
+    entry with a signal), placeholder-name flag and retrieval links (doi.org, arXiv, Crossref, Google Scholar,
+    百度学术, CNKI);
+  - `--today YYYY-MM-DD` to reproduce an old report.
+- SKILL.md step 1d: with the user's consent the model verifies the `verifyFirst` entries online with its own
+  search tools and writes `referenceVerdicts` (已核实 / 题录有误 / 查无此文（疑似虚构）/ 引用内容与文献不符 /
+  无法核实); "已核实" requires the URL actually opened. New reference `references/reference_red_flags.md`.
+- Table arithmetic, new module `scripts/table_math_check.py`:
+  - `count_percent_mismatch` (n (%) cells vs the column / header / stated n, rounding and truncation allowed,
+    `impliedN` lists the n values that would fit; high with three or more cells in one table);
+  - `table_total_mismatch` (total rows and columns; subtotal rows; percentage columns only when the total is 100;
+    multiple-choice tables skipped) and `table_average_mismatch` (low; weighted means and descriptive SD/min/max
+    skipped);
+  - `subgroup_sum_mismatch` in the text (sex, "each group", English groups, two-group pairs; sentences that mention
+    exclusions or dropouts are skipped);
+  - a sample-size ledger `sampleSizes` (every n in the text and table headers with its role and sentence).
+- Two-group summary tables (`scripts/stats_check.py`): `reported_t_inconsistent` (mean ± SD and the two n,
+  Student and Welch, rounding intervals; a value that only fits as a standard error is an info note with `fitsIfSE`),
+  `reported_chi2_inconsistent` (2×2 counts, Pearson and Yates; expected counts below 1 and multi-category rows
+  skipped), the table's P column checked as `reported_p_inconsistent`; high when the recomputation flips the
+  significance decision. Column layout (two `n=` columns, a statistic column) and row layout (two group rows, an n
+  column, t and P rows) are recognised. `df_exceeds_sample`: degrees of freedom larger than any sample size.
+- Figure and table numbering, new module `scripts/numbering_check.py` (layout hygiene, at most medium, reported in
+  a separate section): `figure_table_ref_missing`, `caption_number_duplicate`, `caption_number_gap` (flat and
+  chapter numbering), `caption_never_referenced`, `duplicate_caption_text`, `broken_field_reference` (Word's
+  "错误！未找到引用源" / "Error! Reference source not found"); LaTeX `undefined_label_reference`,
+  `duplicate_label`, `float_label_unreferenced`.
+- Report (PDF and HTML): "参考文献问题" count, a "参考文献核查（离线信号 + 模型逐条核对）" section with a summary
+  of the dossier and the model's verdicts, a "图表编号与交叉引用" section kept out of the main risk table; new
+  Chinese names for the finding types.
+- `references/data_red_flags.md` sections 17–19 (table arithmetic, two-group tables, sample-size ledger);
+  `references/report_format.md` updated.
+- Example `testdoc/clinical_paper.docx` (two-group clinical paper with planted arithmetic, statistics, numbering and
+  reference problems); tests `tests/test_reference_audit.py`, `test_table_math.py`, `test_summary_tables.py`,
+  `test_numbering.py` (79 tests in total).
+- Crossref / OpenAlex user agent now `geng-skills/1.5`.
+
 ## 1.4.0 (2026-11-23)
 
 - Baseline verification (comparison methods checked against their cited sources), new module

@@ -278,3 +278,305 @@ def check_p_caliper(text, source_label, min_n=8):
             "只用于提醒作者核对是否报告了全部分析、是否事先确定了分析方案。"
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# two-group summary tables (x̄±s / n(%) with a t / χ² column)
+# ---------------------------------------------------------------------------
+
+MEAN_PM_RE = re.compile(r"^\s*([-+−]?\d+(?:\.\d+)?)\s*(?:±|\+/-|\+-)\s*(\d+(?:\.\d+)?)\s*$")
+COUNT_PCT_CELL_RE = re.compile(r"^\s*(\d+)\s*[（(]\s*(\d+(?:\.\d+)?)\s*[%％]?\s*[)）]\s*$")
+STAT_CELL_RE = re.compile(r"^\s*([-−]?\d+(?:\.\d+)?)\s*[*†‡a-c]*\s*$")
+P_CELL_RE = re.compile(r"^\s*(?:[Pp]\s*)?(<=|>=|=|<|>|≤|≥|＜|＞|＝)?\s*(0?\.\d+|1(?:\.0+)?|0)\s*[*†‡]*\s*$")
+GROUP_N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*(\d+)")
+STAT_COL_RE = re.compile(r"^\s*(?:t|χ\s*2|χ²|X2|t\s*/\s*χ\s*2|χ\s*2\s*/\s*t|t\s*/\s*χ²|χ²\s*/\s*t|统计量|检验值|"
+                         r"test\s+statistic|statistic)\s*(?:值)?\s*$", re.I)
+P_COL_RE = re.compile(r"^\s*(?:P|p)\s*(?:值|-?\s*value)?\s*$")
+SKIP_TABLE_RE = re.compile(r"配对|paired|前后|治疗前|干预前|重复测量|repeated|F\s*值|秩和|Mann|Wilcoxon|Kruskal|中位数|median|"
+                           r"M\s*[(（]\s*P\s*25|IQR|四分位|ANOVA|方差分析|Fisher|校正|adjusted|协方差", re.I)
+SKIP_STAT_HEADER_RE = re.compile(r"^\s*(?:F|Z|z|U|H|W)\s*(?:值)?\s*$")
+STAT_ROW_RE = re.compile(r"^\s*(t|χ\s*2|χ²|X2)\s*(?:值)?\s*$", re.I)
+P_ROW_RE = re.compile(r"^\s*P\s*(?:值)?\s*$", re.I)
+
+
+def _dec(token):
+    token = token.strip()
+    return len(token.split(".", 1)[1]) if "." in token else 0
+
+
+def t_from_summary(m1, s1, n1, m2, s2, n2, welch=False):
+    """Two-sample t from means, SDs and group sizes (Student pooled or Welch)."""
+    if welch:
+        se = math.sqrt(s1 * s1 / n1 + s2 * s2 / n2)
+    else:
+        sp2 = ((n1 - 1) * s1 * s1 + (n2 - 1) * s2 * s2) / (n1 + n2 - 2)
+        se = math.sqrt(sp2 * (1.0 / n1 + 1.0 / n2))
+    return (m1 - m2) / se if se > 0 else float("inf")
+
+
+def welch_df(s1, n1, s2, n2):
+    a, b = s1 * s1 / n1, s2 * s2 / n2
+    denom = a * a / (n1 - 1) + b * b / (n2 - 1)
+    return (a + b) ** 2 / denom if denom > 0 else n1 + n2 - 2
+
+
+def t_interval(g1, g2, se_reading=False):
+    """Range of |t| over the rounding interval of every input; g = (mean, mean_dec, sd, sd_dec, n)."""
+    (m1, dm1, s1, ds1, n1), (m2, dm2, s2, ds2, n2) = g1, g2
+    k1, k2 = (math.sqrt(n1), math.sqrt(n2)) if se_reading else (1.0, 1.0)
+    hm = 0.5 * 10 ** -dm1 + 0.5 * 10 ** -dm2
+    diff = abs(m1 - m2)
+    dmin, dmax = max(0.0, diff - hm), diff + hm
+    s1lo, s1hi = max(s1 - 0.5 * 10 ** -ds1, 1e-9) * k1, (s1 + 0.5 * 10 ** -ds1) * k1
+    s2lo, s2hi = max(s2 - 0.5 * 10 ** -ds2, 1e-9) * k2, (s2 + 0.5 * 10 ** -ds2) * k2
+    lows = [abs(t_from_summary(dmin, s1hi, n1, 0.0, s2hi, n2, w)) for w in (False, True)]
+    highs = [abs(t_from_summary(dmax, s1lo, n1, 0.0, s2lo, n2, w)) for w in (False, True)]
+    mid = abs(t_from_summary(diff, s1 * k1, n1, 0.0, s2 * k2, n2, False))
+    return min(lows), max(highs), mid
+
+
+def chi2_2x2(a, b, c, d, yates=False):
+    n = a + b + c + d
+    r1, r2, c1, c2 = a + b, c + d, a + c, b + d
+    if min(r1, r2, c1, c2) == 0:
+        return 0.0
+    diff = abs(a * d - b * c)
+    if yates:
+        diff = max(0.0, diff - n / 2.0)
+    return n * diff * diff / (r1 * r2 * c1 * c2)
+
+
+def _p_cell(text):
+    m = P_CELL_RE.match(text or "")
+    if not m:
+        return None
+    cmp_ = {"≤": "<=", "≥": ">=", "＜": "<", "＞": ">", "＝": "=", None: "="}.get(m.group(1), m.group(1))
+    return cmp_, float(m.group(2)), _dec(m.group(2))
+
+
+def _texts(t):
+    return [[("" if c.get("spanCopy") else c.get("text", "")) for c in row] for row in t.get("rows", [])]
+
+
+def _tlabel(source_label, t, r=None, c=None):
+    s = "%s#表%d" % (source_label, t.get("index", 0) + 1)
+    if t.get("name"):
+        s += "(%s)" % t["name"]
+    if r is not None:
+        s += " 行%d" % (r + 1)
+    if c is not None:
+        s += " 列%d" % (c + 1)
+    return s
+
+
+def _check_pair(kind, cells, ns, stat_text, p_text, where, chi_square_pvalue, alpha=0.05):
+    """Findings for one comparison: cells = (cell1, cell2) texts, ns = (n1, n2)."""
+    findings = []
+    stat_m = STAT_CELL_RE.match(stat_text or "")
+    if not stat_m:
+        return findings
+    token = stat_m.group(1).replace("−", "-")
+    reported, half = abs(float(token)), 0.5 * 10 ** -_dec(token)
+    n1, n2 = ns
+    if kind == "t":
+        g = []
+        for cell, n in zip(cells, ns):
+            m = MEAN_PM_RE.match(cell)
+            mean_tok, sd_tok = m.group(1).replace("−", "-"), m.group(2)
+            g.append((float(mean_tok), _dec(mean_tok), float(sd_tok), _dec(sd_tok), n))
+        if g[0][2] <= 0 or g[1][2] <= 0:
+            return findings
+        lo, hi, mid = t_interval(g[0], g[1])
+        df = n1 + n2 - 2
+        dfs = (df, welch_df(g[0][2], n1, g[1][2], n2))
+        p_of = lambda x: p_t(x, df)  # noqa: E731
+        fits = hi >= reported - half and lo <= reported + half
+        if not fits:
+            se_lo, se_hi, se_mid = t_interval(g[0], g[1], se_reading=True)
+            if se_hi >= reported - half and se_lo <= reported + half:
+                findings.append({
+                    "type": "reported_t_inconsistent", "severity": "info", "location": where,
+                    "stat": {"cells": list(cells), "n": [n1, n2], "reported": token, "recomputedT": round(mid, 3),
+                             "recomputedRange": [round(lo, 3), round(hi, 3)], "fitsIfSE": True},
+                    "explanation": "按“均值±标准差”重算的 t 与表中不符，但若 ± 后面是标准误（SE）就对得上。请在表头或表注写明是 SD 还是 SE。",
+                })
+            else:
+                reported_sig = p_of(reported) < alpha
+                # a flip only when no rounding of the inputs could give the reported decision
+                flip = (reported_sig and p_of(hi) >= alpha) or (not reported_sig and p_of(lo) < alpha)
+                findings.append({
+                    "type": "reported_t_inconsistent", "severity": "high" if flip else "medium", "location": where,
+                    "stat": {"cells": list(cells), "n": [n1, n2], "reported": token, "recomputedT": round(mid, 3),
+                             "recomputedRange": [round(lo, 3), round(hi, 3)], "df": df, "significanceFlip": flip},
+                    "explanation": ("按表中两组的均值、标准差和例数重算 t（Student 与 Welch 都试过，并考虑每个数字的四舍五入），与报告的 t 值不符。"
+                                    + ("重算后 α=0.05 的显著性结论与报告相反。" if flip else "")
+                                    + "常见原因是抄错数字、用了配对/校正检验却未说明，或统计量与均值不是同一批数据；请对照原始分析输出复核。"),
+                })
+        pc = _p_cell(p_text)
+        if pc:
+            cmp_, p, pdec = pc
+            p_lo = min(p_t(reported + half, d) for d in dfs)
+            p_hi = max(p_t(max(reported - half, 0.0), d) for d in dfs)
+            if not _consistent(p_lo, p_hi, cmp_, p, pdec):
+                findings.append({
+                    "type": "reported_p_inconsistent", "severity": "medium", "location": where + " P",
+                    "stat": {"test": "t", "statistic": reported, "df1": df, "reported": f"P {cmp_} {p:g}",
+                             "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]},
+                    "explanation": "按表中的 t 值和自由度（n1+n2−2，或 Welch 自由度）重算的 P 值与表中 P 不符（已考虑 t 的四舍五入）。",
+                })
+        return findings
+    # chi-square, single-row 2×2
+    counts = [int(COUNT_PCT_CELL_RE.match(cell).group(1)) for cell in cells]
+    a, c = counts
+    b, d = n1 - a, n2 - c
+    if b < 0 or d < 0:
+        return findings
+    n = n1 + n2
+    expected = [(a + c) * n1 / n, (b + d) * n1 / n, (a + c) * n2 / n, (b + d) * n2 / n]
+    if min(expected) < 1:
+        return findings
+    values = {"pearson": chi2_2x2(a, b, c, d), "yates": chi2_2x2(a, b, c, d, yates=True)}
+    if any(abs(v - reported) <= half + 1e-9 for v in values.values()):
+        fits = True
+    else:
+        fits = False
+        flip = (chi_square_pvalue(reported, 1) < alpha) != (chi_square_pvalue(values["pearson"], 1) < alpha) and \
+               (chi_square_pvalue(reported, 1) < alpha) != (chi_square_pvalue(values["yates"], 1) < alpha)
+        findings.append({
+            "type": "reported_chi2_inconsistent", "severity": "high" if flip else "medium", "location": where,
+            "stat": {"cells": list(cells), "n": [n1, n2], "table2x2": [[a, b], [c, d]], "reported": token,
+                     "pearson": round(values["pearson"], 3), "yates": round(values["yates"], 3), "significanceFlip": flip},
+            "explanation": ("按表中两组的例数重算 2×2 χ²（Pearson 与连续性校正都试过），与报告的 χ² 值不符。"
+                            + ("重算后 α=0.05 的显著性结论与报告相反。" if flip else "")
+                            + "请核对例数、n 或统计量；若用的是 Fisher 精确检验或其他校正，请在表注说明。"),
+        })
+    pc = _p_cell(p_text)
+    if pc and fits:
+        cmp_, p, pdec = pc
+        p_lo = chi_square_pvalue(reported + half, 1)
+        p_hi = chi_square_pvalue(max(reported - half, 0.0), 1)
+        if not _consistent(p_lo, p_hi, cmp_, p, pdec):
+            findings.append({
+                "type": "reported_p_inconsistent", "severity": "medium", "location": where + " P",
+                "stat": {"test": "chi2", "statistic": reported, "df1": 1, "reported": f"P {cmp_} {p:g}",
+                         "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]},
+                "explanation": "按表中的 χ² 值（自由度 1）重算的 P 值与表中 P 不符（已考虑 χ² 的四舍五入）。",
+            })
+    return findings
+
+
+def _kind(c1, c2):
+    if MEAN_PM_RE.match(c1 or "") and MEAN_PM_RE.match(c2 or ""):
+        return "t"
+    if COUNT_PCT_CELL_RE.match(c1 or "") and COUNT_PCT_CELL_RE.match(c2 or ""):
+        return "chi2"
+    return None
+
+
+def _columns_layout(t, grid, source_label, chi_square_pvalue):
+    header_rows = 0
+    for i, row in enumerate(grid):
+        if any(MEAN_PM_RE.match(c or "") or COUNT_PCT_CELL_RE.match(c or "") for c in row[1:]):
+            break
+        header_rows = i + 1
+    if header_rows == 0 or header_rows >= len(grid):
+        return []
+    ncols = max(len(r) for r in grid)
+    heads = [" ".join(grid[r][c] for r in range(header_rows) if c < len(grid[r]) and grid[r][c]) for c in range(ncols)]
+    group_cols = [(c, int(GROUP_N_RE.search(h).group(1))) for c, h in enumerate(heads)
+                  if c > 0 and GROUP_N_RE.search(h) and not re.search(r"合计|总|total|overall|all", h, re.I)]
+    stat_cols = [c for c, h in enumerate(heads) if c > 0 and STAT_COL_RE.match(re.sub(r"[（(].*[)）]", "", h))]
+    if len(group_cols) != 2 or len(stat_cols) != 1 or any(SKIP_STAT_HEADER_RE.match(h) for h in heads):
+        return []
+    p_cols = [c for c, h in enumerate(heads) if c > 0 and P_COL_RE.match(h)]
+    (c1, n1), (c2, n2) = group_cols
+    sc = stat_cols[0]
+    pcol = p_cols[0] if p_cols else None
+    findings = []
+    for r in range(header_rows, len(grid)):
+        row = grid[r]
+        if max(c1, c2, sc) >= len(row):
+            continue
+        label = row[0] if row else ""
+        if SKIP_TABLE_RE.search(label):
+            continue
+        kind = _kind(row[c1], row[c2])
+        if not kind or not (row[sc] or "").strip():
+            continue
+        if kind == "chi2":
+            nxt = grid[r + 1] if r + 1 < len(grid) else None
+            if nxt and max(c1, c2, sc) < len(nxt) and _kind(nxt[c1], nxt[c2]) == "chi2" and not (nxt[sc] or "").strip():
+                continue  # a multi-category variable: not a single-row 2×2
+        findings += _check_pair(kind, (row[c1], row[c2]), (n1, n2), row[sc], row[pcol] if pcol is not None and pcol < len(row) else "",
+                                _tlabel(source_label, t, r, sc), chi_square_pvalue)
+    return findings
+
+
+def _rows_layout(t, grid, source_label, chi_square_pvalue):
+    stat_rows = [r for r, row in enumerate(grid) if row and STAT_ROW_RE.match(row[0])]
+    if len(stat_rows) != 1:
+        return []
+    sr = stat_rows[0]
+    p_rows = [r for r, row in enumerate(grid) if row and P_ROW_RE.match(row[0])]
+    group_rows = [r for r in range(sr) if grid[r] and re.search(r"组|group|arm", grid[r][0], re.I) and not re.search(r"组别|group$", grid[r][0].strip(), re.I)]
+    if len(group_rows) != 2:
+        return []
+    header = grid[0]
+    n_col = next((c for c, h in enumerate(header) if re.match(r"^\s*(?:n|N|例数|样本量|人数)\s*$", h or "")), None)
+    if n_col is None:
+        return []
+    ns = []
+    for r in group_rows:
+        try:
+            ns.append(int(float(grid[r][n_col])))
+        except (ValueError, IndexError):
+            return []
+    findings = []
+    for c in range(1, len(header)):
+        if c == n_col:
+            continue
+        cells = [grid[r][c] if c < len(grid[r]) else "" for r in group_rows]
+        kind = _kind(*cells)
+        if not kind:
+            continue
+        stat = grid[sr][c] if c < len(grid[sr]) else ""
+        p = grid[p_rows[0]][c] if p_rows and c < len(grid[p_rows[0]]) else ""
+        findings += _check_pair(kind, tuple(cells), tuple(ns), stat, p, _tlabel(source_label, t, sr, c), chi_square_pvalue)
+    return findings
+
+
+def check_summary_tables(rich_tables, source_label, chi_square_pvalue):
+    """Recompute t (Student/Welch) and 2×2 χ² from two-group summary tables; skip anything ambiguous."""
+    findings = []
+    for t in rich_tables or []:
+        grid = _texts(t)
+        if len(grid) < 2:
+            continue
+        context = " ".join([t.get("caption", ""), t.get("notes", "")] + [c for row in grid[:2] for c in row])
+        if SKIP_TABLE_RE.search(context):
+            continue
+        found = _columns_layout(t, grid, source_label, chi_square_pvalue)
+        if not found:
+            found = _rows_layout(t, grid, source_label, chi_square_pvalue)
+        findings += found
+    return findings
+
+
+def check_df_vs_sample(text, ledger, source_label):
+    """t(df) / r(df) whose df is at least the largest sample size the paper reports anywhere."""
+    sizes = [item["n"] for item in ledger or [] if item.get("role") in ("total", "group")]
+    if not sizes:
+        return []
+    largest = max(sizes)
+    bad = [{"test": test["raw"], "df": test["df1"]} for test in extract_reported_tests(text)
+           if test["test"] in ("t", "r") and test["df1"] is not None and test["df1"] >= largest]
+    if not bad:
+        return []
+    return [{
+        "type": "df_exceeds_sample",
+        "severity": "medium",
+        "location": f"{source_label}#正文统计检验",
+        "stat": {"tests": bad[:20], "largestReportedN": largest},
+        "explanation": "t 或 r 检验的自由度不小于文中报告的最大样本量（t 检验自由度最多为 n−1 或 n1+n2−2）。"
+                       "可能是自由度或样本量写错，或分析用的数据与文中描述的样本不一致。",
+    }]

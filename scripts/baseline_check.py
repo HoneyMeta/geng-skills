@@ -45,8 +45,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import refs_check
 
-VERSION = "1.4.0"
-USER_AGENT = "geng-skills/1.4 (+https://github.com/HoneyMeta/geng-skills)"
+VERSION = "1.5.0"
+USER_AGENT = "geng-skills/1.5 (+https://github.com/HoneyMeta/geng-skills)"
 EPS = 1e-9
 
 # ---------------------------------------------------------------------------
