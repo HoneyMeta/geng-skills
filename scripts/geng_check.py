@@ -63,6 +63,8 @@ import numbering_check  # noqa: E402
 import rawdata_check  # noqa: E402
 import reference_audit  # noqa: E402
 import refs_check  # noqa: E402
+import interval_check  # noqa: E402
+import star_check  # noqa: E402
 import stats_check  # noqa: E402
 import table_math_check  # noqa: E402
 
@@ -834,6 +836,24 @@ def load_reference_info(input_path):
     return {"kind": "plain", "bodyText": body, "entries": entries, "citedKeys": []}
 
 
+def check_ai_tool_artifacts_in_text(body, source_label):
+    """Citation tokens and tracking parameters that a chat assistant leaves in copied text (v1.6, low)."""
+    hits = []
+    for m in reference_audit.AI_TOOL_MARKER_RE.finditer(body or ""):
+        left, right = max(0, m.start() - 30), min(len(body), m.end() + 30)
+        hits.append({"marker": m.group(0)[:60], "context": re.sub(r"\s+", " ", body[left:right]).strip()})
+    if not hits:
+        return []
+    return [{
+        "type": "ai_tool_artifact_in_text",
+        "severity": "low",
+        "location": f"{source_label}#正文",
+        "stat": {"count": len(hits), "examples": hits[:10]},
+        "explanation": "正文里有从 AI 对话工具复制来的引用标记或跟踪参数（如 oaicite、contentReference、turn0search3、utm_source=chatgpt.com）。"
+                       "这本身不是诚信问题，但说明这些段落或引用直接粘贴自 AI 回答：请删掉标记，并核对相应的引用和事实陈述是否有可靠来源。",
+    }]
+
+
 def run_text_checks(full_text, refinfo, source_label, verify_refs=False, mailto=None, fetch=None):
     """正文统计量重算、p 值堆积、扭曲短语、参考文献检查（可选联网核对）。"""
     findings = []
@@ -842,6 +862,8 @@ def run_text_checks(full_text, refinfo, source_label, verify_refs=False, mailto=
     if caliper:
         findings.append(caliper)
     findings += refs_check.check_tortured_phrases(full_text, source_label)
+    findings += check_ai_tool_artifacts_in_text(refinfo.get("bodyText") if refinfo.get("kind") == "plain" else THEBIBLIOGRAPHY_RE.sub(" ", full_text),
+                                                source_label)
     entries = refinfo.get("entries") or []
     if refinfo.get("kind") == "latex":
         findings += refs_check.check_latex_citations(refinfo.get("citedKeys") or [], entries, source_label)
@@ -867,7 +889,7 @@ RAW_DATA_HELPERS = {"terminal": check_terminal_digits, "benford": check_benford,
 BASELINE_HELPERS = {"tabular_re": LATEX_TABULAR_RE, "skip_args": _skip_latex_args, "strip_latex": _strip_latex,
                     "noise_re": LATEX_NOISE_CMD_RE}
 REFERENCE_TYPES = {"reference_year_implausible", "reference_pages_implausible", "reference_doi_malformed",
-                   "reference_doi_publisher_mismatch", "reference_arxiv_inconsistent"}
+                   "reference_doi_publisher_mismatch", "reference_arxiv_inconsistent", "reference_ai_tool_artifact"}
 NUMBERING_TYPES = {"figure_table_ref_missing", "caption_number_duplicate", "caption_number_gap", "caption_never_referenced",
                    "duplicate_caption_text", "broken_field_reference", "undefined_label_reference", "duplicate_label",
                    "float_label_unreferenced"}
@@ -935,6 +957,10 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     ledger = table_math_check.sample_size_ledger(number_text, rich_tables)
     extra += stats_check.check_summary_tables(rich_tables, label, chi_square_pvalue)
     extra += stats_check.check_df_vs_sample(full_text, ledger, label)
+    # v1.6：比值类置信区间、显著性星号与相关矩阵、F 检验对应的效应量
+    extra += interval_check.check_intervals(number_text, rich_tables, label)
+    extra += star_check.check_star_tables(rich_tables, label)
+    extra += stats_check.check_effect_sizes(number_text, label)
     extra += numbering_check.check_numbering(raw, number_text, label)
     ref_body = refinfo.get("bodyText", "") if refinfo.get("kind") == "plain" else raw.get("body", "")
     ref_findings, ref_dossier = reference_audit.audit_references(refinfo.get("entries") or [], ref_body, label, today=today,
@@ -978,7 +1004,7 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     result["stats"]["referencesVerifiedOnline"] = bool(verify_refs)
     result["stats"]["referencesWithSignals"] = ref_dossier["withSignals"]
     result["stats"]["referencesVerifyFirst"] = ref_dossier["verifyFirstCount"]
-    result["stats"]["summaryTablesChecked"] = sum(1 for fd in findings if fd["type"] in ("reported_t_inconsistent", "reported_chi2_inconsistent"))
+    result["stats"]["summaryTablesChecked"] = stats_check.count_summary_tables(rich_tables)
     result["stats"]["reportedMeans"] = len(consistency_check.extract_reported_means(full_text))
     if raw_info:
         result["stats"]["rawDataFiles"] = raw_info
@@ -1185,6 +1211,95 @@ def build_contact_sheet(items, out_dir, cols=4, thumb=320):
     return out_path
 
 
+GENERATOR_NAME_RE = re.compile(r"Midjourney|DALL[·.\- ]?E|Stable\s*Diffusion|SDXL|ComfyUI|Automatic1111|NovelAI|Firefly|Imagen|"
+                               r"Leonardo\.?Ai|Ideogram|Flux\b|GPT-?4o|gpt-image|即梦|通义万相|文心一格|可灵|Kling", re.I)
+
+
+def _png_text_chunks(data):
+    """{keyword: text} from PNG tEXt / zTXt / iTXt chunks (zero-dependency)."""
+    import zlib
+    out = {}
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return out
+    pos = 8
+    while pos + 8 <= len(data):
+        length = int.from_bytes(data[pos:pos + 4], "big")
+        kind = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IEND":
+            break
+        if kind not in (b"tEXt", b"zTXt", b"iTXt") or b"\x00" not in body:
+            continue
+        key, rest = body.split(b"\x00", 1)
+        try:
+            if kind == b"tEXt":
+                text = rest.decode("latin-1")
+            elif kind == b"zTXt":
+                text = zlib.decompress(rest[1:]).decode("latin-1", "replace")
+            else:
+                flag, rest = rest[0], rest[2:]
+                _lang, rest = rest.split(b"\x00", 1)
+                _translated, rest = rest.split(b"\x00", 1)
+                text = (zlib.decompress(rest) if flag else rest).decode("utf-8", "replace")
+        except Exception:
+            continue
+        out[key.decode("latin-1", "replace")] = text
+    return out
+
+
+def _exif_software(data):
+    """EXIF Software (0x0131) from a JPEG APP1 segment, or ''."""
+    i = data.find(b"Exif\x00\x00")
+    if i < 0 or i + 14 > len(data):
+        return ""
+    tiff = data[i + 6:]
+    order = "little" if tiff[:2] == b"II" else "big"
+    try:
+        ifd = int.from_bytes(tiff[4:8], order)
+        count = int.from_bytes(tiff[ifd:ifd + 2], order)
+        for k in range(count):
+            e = ifd + 2 + 12 * k
+            tag = int.from_bytes(tiff[e:e + 2], order)
+            if tag != 0x0131:
+                continue
+            n = int.from_bytes(tiff[e + 4:e + 8], order)
+            value = tiff[e + 8:e + 12] if n <= 4 else tiff[int.from_bytes(tiff[e + 8:e + 12], order):][:n]
+            return value.split(b"\x00", 1)[0].decode("latin-1", "replace").strip()
+    except (IndexError, ValueError):
+        return ""
+    return ""
+
+
+def image_generator_metadata(data):
+    """{software, markers}: provenance metadata that marks an image as AI-generated (v1.6).
+
+    Markers: IPTC DigitalSourceType trainedAlgorithmicMedia / compositeWithTrainedAlgorithmicMedia
+    (XMP or C2PA), Stable Diffusion WebUI "parameters" and ComfyUI "prompt"+"workflow" PNG text,
+    and a generator name in the software / creator-tool field. The software field alone
+    (Photoshop, Matplotlib) is context, not a marker. Missing metadata proves nothing.
+    """
+    markers, software = [], ""
+    texts = _png_text_chunks(data)
+    if "parameters" in texts:
+        markers.append("png:parameters（Stable Diffusion WebUI 生成参数）")
+    if "prompt" in texts and "workflow" in texts:
+        markers.append("png:prompt+workflow（ComfyUI 工作流）")
+    software = texts.get("Software", "") or _exif_software(data)
+    blob = data + "\n".join(texts.values()).encode("utf-8", "replace")
+    if b"compositeWithTrainedAlgorithmicMedia" in blob:
+        markers.append("IPTC DigitalSourceType: compositeWithTrainedAlgorithmicMedia（含 AI 生成内容的合成图）")
+    elif b"trainedAlgorithmicMedia" in blob:
+        markers.append("IPTC DigitalSourceType: trainedAlgorithmicMedia（AI 生成）")
+    tool = re.search(rb"CreatorTool(?:>|=\")([^<\"]{1,80})", blob)
+    creator = tool.group(1).decode("utf-8", "replace").strip() if tool else ""
+    for field in (software, creator):
+        if field and GENERATOR_NAME_RE.search(field):
+            markers.append(f"software: {field[:60]}")
+            break
+    return {"software": software or creator, "markers": markers}
+
+
 def run_image_extraction(input_path, out_dir, contact_sheet=False):
     os.makedirs(out_dir, exist_ok=True)
     ext = "" if os.path.isdir(input_path) else os.path.splitext(input_path)[1].lower()
@@ -1211,6 +1326,22 @@ def run_image_extraction(input_path, out_dir, contact_sheet=False):
 
     sheet = build_contact_sheet(items, out_dir) if contact_sheet else None
 
+    # 自动检测 4（v1.6）：元数据里的 AI 生成标记（IPTC / C2PA / SD WebUI / ComfyUI）；没有标记不说明什么
+    generator_marked = []
+    for it in items:
+        if not it.get("file"):
+            continue
+        try:
+            with open(os.path.join(out_dir, it["file"]), "rb") as fh:
+                meta = image_generator_metadata(fh.read())
+        except OSError:
+            continue
+        if meta["software"] or meta["markers"]:
+            it["metadata"] = meta
+        if meta["markers"]:
+            generator_marked.append({"file": it["file"], "markers": meta["markers"], "software": meta["software"],
+                                     "context": it.get("refContext", "")})
+
     # 自动检测 3：感知哈希近重复（缩放/重存/裁成子图/旋转/镜像后再用），需 Pillow
     near_dups = []
     try:
@@ -1235,6 +1366,7 @@ def run_image_extraction(input_path, out_dir, contact_sheet=False):
         "exactDuplicateFiles": exact_dups,
         "reusedImages": reused,
         "nearDuplicates": near_dups,
+        "generatorMarkedImages": generator_marked,
         "vectorPreviews": previews,
         "contactSheet": sheet,
         "images": items,
@@ -1350,6 +1482,14 @@ TYPE_LABELS = {
     "reference_doi_malformed": "DOI 格式错误",
     "reference_doi_publisher_mismatch": "DOI 与期刊出版社不符",
     "reference_arxiv_inconsistent": "arXiv 编号与年份矛盾",
+    "reference_ai_tool_artifact": "参考文献含 AI 对话工具痕迹",
+    "ai_tool_artifact_in_text": "正文含 AI 对话工具痕迹",
+    "ci_bounds_invalid": "置信区间不成立",
+    "ci_p_inconsistent": "置信区间与 P 值不符",
+    "ci_asymmetric": "点估计偏离区间中心",
+    "significance_star_mismatch": "显著性星号与数值不符",
+    "correlation_matrix_invalid": "相关矩阵不成立",
+    "effect_size_inconsistent": "效应量与 F 值不符",
     "author_year_citation_unmatched": "作者–年份引用无对应文献",
     "citation_year_mismatch": "引用年份与文献不符",
     "count_percent_mismatch": "例数与百分比对不上",
@@ -1849,6 +1989,8 @@ def cmd_images(args):
     if manifest.get("nearDuplicates"):
         print(f"         感知哈希发现 {len(manifest['nearDuplicates'])} 对近重复区域（可能经缩放/裁剪/旋转/镜像），"
               "对照图见 _near_dup_*.png，需看图确认。")
+    if manifest.get("generatorMarkedImages"):
+        print(f"         有 {len(manifest['generatorMarkedImages'])} 张图片的元数据带 AI 生成标记（见 manifest.json 的 generatorMarkedImages）。")
     if manifest["vectorPreviews"]:
         print(f"         已把 {manifest['vectorPreviews']} 个 PDF 矢量图渲染为 *.preview.png 供看图。")
     if manifest.get("contactSheet"):

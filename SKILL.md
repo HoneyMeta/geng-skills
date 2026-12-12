@@ -5,7 +5,9 @@ description: >-
   几个方向，检查 LaTeX / Word 论文中的常见问题信号——末位数字异常、Benford 偏离、等差数列、重复数据块/行、
   GRIM/GRIMMER 均值与标准差不自洽、正文与表格数字不一致、原始数据（xlsx/csv）中的重复行列与末位异常、t/F/r/χ2/z 检验的 p 值对不上、p 值在 0.05 下方堆积、扭曲短语、引用编号与参考文献不符、
   表格里 n(%) 与样本量对不上、合计/均值算不出来、分组人数加起来不等于总数、两组比较表（均值±SD、n(%)）的 t/χ2 按汇总数据重算不符、自由度超过样本量、
-  参考文献年份/页码/DOI/arXiv 编号自相矛盾、作者–年份引用对不上（并由模型逐条联网核对可疑文献是否真实存在）、图表编号重复/跳号/引用了不存在的图表，
+  OR/HR/RR 的置信区间与 P 值互相矛盾、显著性星号与系数/标准误/相关系数对不上、相关矩阵不成立（|r|>1）、偏 η²/R² 与 F 值不符、
+  参考文献年份/页码/DOI/arXiv 编号自相矛盾、作者–年份引用对不上、参考文献或正文里残留 AI 对话工具痕迹（utm_source=chatgpt.com 等）
+  （并由模型逐条联网核对可疑文献是否真实存在）、图片元数据里的 AI 生成标记、图表编号重复/跳号/引用了不存在的图表，
   虚构/错误 DOI 和被撤稿文献（可选联网）；对比表里加粗却不是最优、P/R/F1 自相矛盾、提升幅度算不出来，
   并由模型亲自检索被引的对比方法（baseline）原文，核对基线数值是否被压低、引用是否张冠李戴、文献是否虚构、
   代码链接是否失效（可选联网取回原文）；以及图片的复制重用（含旋转/镜像/缩放后的近重复）、拼接、
@@ -29,6 +31,7 @@ compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺�
 - 用户想要一份数据完整性 + 图像取证的 PDF 报告。
 - 用户想确认对比实验里引用的基线数值是否与原文一致、有没有虚报（v1.4：对比方法核查）。
 - 用户想确认参考文献是否真实存在、题录是否正确，或检查临床/社科论文里两组比较表的数字算不算得上（v1.5）。
+- 用户想检查回归表的星号、OR/HR 的置信区间、相关矩阵、效应量是否和数字对得上（v1.6）。
 
 ## 核心原则（务必遵守）
 
@@ -92,6 +95,21 @@ LaTeX 多文件工程请直接把**主 .tex** 传给 `--input`（会自动展开
   重算改变显著性结论时为 high，否则 medium。若把"±"后面的数当成标准误（SE）才对得上，会给 info 并写 `fitsIfSE`——
   请核对表注是 SD 还是 SE。表里 P 列与报告统计量对不上时另给 `reported_p_inconsistent`。
 - `df_exceeds_sample`（medium）：正文 `t(df)`、`F(df1, df2)` 的自由度超过了全文能找到的最大样本量。
+
+**区间、星号与效应量（v1.6，离线）**——详见 [references/data_red_flags.md](references/data_red_flags.md) 第 20–22 节：
+- `ci_p_inconsistent`：正文或表格里 `OR = 1.52 (95% CI 1.10–2.10), P = 0.21`、`HR 0.80（95%CI 0.62～1.03），P＝0.03`、
+  “OR (95% CI)”列 + P 列，按对数尺度的 Wald 区间反推 P。区间不含 1 却 P ≥ 0.05（或含 1 却 P < 0.05）为 high（决策性不一致），
+  只是数值对不上为 medium（已考虑四舍五入并留 1.5 倍余量）。`ci_bounds_invalid`（medium）：下限大于上限、点估计在区间外、比值的界 ≤ 0。
+  `ci_asymmetric`（low）：点估计远离 √(L·U)。可信区间、bootstrap/精确法区间、P for trend/交互、校正后 P 不查。
+- `significance_star_mismatch`：表注定义了星号（`*p<0.05`、`***、**、* 分别表示 1%、5%、10% 水平显著`）的表才查——
+  P 列与星号矛盾；回归表 `0.123*** (0.045)`（表注须写明括号内是标准误或 t/z 值，且 N/观测值 ≥ 100；正态与 t(30) 两种读法都对不上才报）；
+  写了 N 的相关表按 df = N−2 由 r 重算。同表 ≥3 处为 high，否则 medium。星号多标、少标都会列出。
+- `correlation_matrix_invalid`（medium）：相关矩阵里 |r| > 1、对角线不是 1（表注说明对角线是信度/AVE 平方根的不查）、对称位置的值不同。
+- `effect_size_inconsistent`（medium）：同一句里的偏 η²（ηp²、partial η²）或回归 R² 与 `F(df1, df2)` 不符（ηp² = R² = F·df1/(F·df1+df2)）；
+  普通 η²、调整 R²、ΔR² 不查。
+- 统计量新写法：`t = 2.20, df = 28, P = 0.36`、`F2,57 = 3.15`（下标自由度）、`χ2 = 4.12, df = 1`、`r = .45, n = 30`（df = n−2）也会重算 p。
+- `ai_tool_artifact_in_text`（low）：正文里有 `oaicite`、`contentReference[…]`、`turn0search3`、`utm_source=chatgpt.com` 这类从 AI 对话工具复制来的痕迹。
+  不是诚信问题本身，但说明这些段落/引用直接粘贴自 AI 回答，提醒作者删掉并核对来源。
 - `sampleSizes`：findings.json 里的**样本量台账**——全文和表头出现的每个 n（总数/分组/剔除）及所在句子。请你对照摘要、方法、
   结果、表头看样本量前后是否一致（如摘要 120 例、方法 118 例、表头 n=60+62），脚本不对台账下结论。
 
@@ -144,6 +162,8 @@ GRIM 输出 `informative=false` 时（n×题数 ≥ 10^小数位）任何均值�
 - `author_year_citation_unmatched`（medium）：作者–年份制论文里，正文 `Smith et al. (2021)`、`(Smith, 2021)`、`张三等（2021）`
   在参考文献里找不到这个作者（全文 ≥5 处作者–年份引用且 ≥5 条能解析的条目时才查）。
 - `citation_year_mismatch`（low）：作者对得上但年份对不上。
+- `reference_ai_tool_artifact`（medium，v1.6）：条目里有 `utm_source=chatgpt.com`、`oaicite`、`turn0search3`、`chatgpt.com/share/` 等
+  AI 对话工具痕迹。该条目一定 `verifyFirst`，且排序靠前：AI 检索或生成后直接粘贴的条目最容易题录错误或根本不存在。
 
 档案里每条文献有 `signals`、`citedIn`（引用它的正文句子）、`priority` / `priorityRank`、`verifyFirst`、`stockNames`
 （作者全是 Smith、Doe、张三、李四这类示例/占位人名，只作排序参考）以及 `retrieval` 检索链接
@@ -217,6 +237,11 @@ LaTeX 的 PDF 矢量图在装了 PyMuPDF 时会渲染出 `*.preview.png`，看�
 - `exactDuplicateFiles`：sha1 完全一致的不同图片文件。
 - `reusedImages`：同一个图片文件在文中被插入多次（Word 会把相同图片只存一份，docx 里的"一图多用"只能靠它发现），
   附各处图注；核对它们是否被当成了不同样本/条件。
+- `generatorMarkedImages`（v1.6）：元数据里带 AI 生成标记的图片——IPTC DigitalSourceType `trainedAlgorithmicMedia` /
+  `compositeWithTrainedAlgorithmicMedia`（XMP 或 C2PA）、Stable Diffusion WebUI 的 `parameters`、ComfyUI 的 `prompt`+`workflow`、
+  软件字段是 Midjourney/DALL·E/Firefly 等生成器。每张图的 `metadata.software` 只作背景（Photoshop、Matplotlib 不算标记）。
+  有标记的图要问作者：是示意图（须在图注说明 AI 生成）还是被当作实验结果？**没有标记什么也说明不了**：元数据很容易被删掉，
+  截图、重新保存、插入 Word 都会丢失。
 
 ### 步骤 3 · 汇总判读为 verdicts.json
 把你对数据信号和图片的判读写成 `verdicts.json`：

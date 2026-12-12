@@ -48,6 +48,13 @@ SENTENCE_END_RE = re.compile(r"[.．。]\s+|[.．。]$")
 NAME_AHEAD_RE = re.compile(r"^(?:[A-Z]\.|(?:and|&)\s|[A-Z][a-z'\-]+(?:\s*[.,，;]|\s+(?:and|&)\s|\s+[A-Z]\.|\s+[A-Z][a-z'\-]+\s*[,，]))")
 BOUNDARY_RE = re.compile(r"(?<!\bal)(?<!\b[A-Z])(?<!\bet)[.!?](?=\s)|[。！？\n]")
 
+# Traces a chat assistant leaves in copied text: ChatGPT search links and citation tokens (v1.6)
+AI_TOOL_MARKER_RE = re.compile(
+    r"utm_source=chatgpt\.com|utm_source=openai|:?contentReference\[oaicite:\d+\](?:\{index=\d+\})?|oaicite|"
+    r"\bturn\d+(?:search|view|news|file|fetch|image)\d+\b|【\d+(?::\d+)?†[^】]*】|chatgpt\.com/share/|perplexity\.ai/search",
+    re.I,
+)
+
 STOCK_NAMES = {
     "smith", "johnson", "williams", "doe", "roe",
     "张三", "李四", "王五", "赵六", "张伟", "王芳", "李娜", "刘洋", "王磊", "李强",
@@ -484,6 +491,11 @@ def audit_references(entries, body_text, source_label, today=None, kind="plain")
                     {"doi": p["doi"], "venue": p["venue"], "venueBrand": brand, "expectedPrefixes": sorted(prefixes)},
                     f"期刊/会议名属于 {brand}，但 DOI 前缀 {prefix} 不是它的（应为 {'/'.join(sorted(prefixes))}）。"
                     "请核对 DOI：可能抄成了另一篇文献的 DOI，或条目是拼凑出来的。期刊换出版社的少数情况除外。")
+        tool = AI_TOOL_MARKER_RE.search(" ".join([p["raw"], p.get("url") or "", (entries[i] or {}).get("url") or ""]))
+        if tool:
+            add(i, "reference_ai_tool_artifact", "medium", {"marker": tool.group(0)[:80], "entry": p["raw"][:200]},
+                "条目里有从 AI 对话工具复制来的痕迹（如 utm_source=chatgpt.com、oaicite、turn0search3）。这说明条目可能是由 AI 检索或生成后"
+                "直接粘贴的：请打开原文逐项核对作者、题名、年份和出处，确认文献真实存在且支持文中的引述，再删掉这些痕迹。")
         ax = p["_arxiv"]
         if ax:
             yy, mm = ax["yy"], ax["mm"]

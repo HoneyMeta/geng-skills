@@ -11,6 +11,14 @@
 
 耿同学准则：**图片可以辩解为"误用"，但不可能"不小心 PS"。** 重点找无法用失误解释的痕迹。
 
+**AI 生成标记（v1.6，`generatorMarkedImages`）**：脚本读每张图的元数据——IPTC DigitalSourceType
+`trainedAlgorithmicMedia`（AI 生成）/ `compositeWithTrainedAlgorithmicMedia`（含 AI 生成内容的合成，如生成式填充），
+写在 XMP 或 C2PA 内容凭证里；Stable Diffusion WebUI 的 PNG `parameters`；ComfyUI 的 `prompt` + `workflow`；
+软件/创建工具字段是 Midjourney、DALL·E、Firefly、Stable Diffusion 等生成器。`metadata.software` 只作背景
+（Photoshop、Matplotlib、Origin 不是标记）。
+- 有标记：问作者这张图是示意图（须在图注说明由 AI 生成，并符合期刊政策）还是被当作实验结果；后者是严重问题。
+- **没有标记什么也说明不了**：元数据很容易被删掉，截图、重新保存、粘贴进 Word 都会丢失。不要据此判断“不是 AI 生成”。
+
 ---
 
 ## A. 复制 / 重用（最高优先级）

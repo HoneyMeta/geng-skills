@@ -101,6 +101,11 @@ STAT_PATTERNS = [
     ("chi2", re.compile(
         r"(?:χ\s*2|χ²|chi\s*-?\s*square[d]?|X2)\s*\(\s*(?P<df1>" + _DF + r")\s*(?:,\s*[Nn]\s*=\s*\d+\s*)?\)\s*=\s*(?P<stat>" + _NUMV + r")" + _SEP + _P,
         re.I)),
+    # v1.6: df written apart from the statistic, and subscript degrees of freedom
+    ("t", re.compile(r"(?<![A-Za-z])t\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*(?:df|自由度)\s*=\s*(?P<df1>" + _DF + r")\s*[,;]?\s*" + _P)),
+    ("F", re.compile(r"(?<![A-Za-z])F\s*_?\s*\{?\s*(?P<df1>\d+)\s*,\s*(?P<df2>\d+(?:\.\d+)?)\s*\}?\s*=\s*(?P<stat>" + _NUMV + r")" + _SEP + _P)),
+    ("chi2", re.compile(r"(?:χ2|chi\s*-?\s*square[d]?|X2)\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*(?:df|自由度)\s*=\s*(?P<df1>" + _DF + r")\s*[,;]?\s*" + _P, re.I)),
+    ("r_n", re.compile(r"(?<![A-Za-z])r\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*[nN]\s*=\s*(?P<df1>\d+)\s*[,;]?\s*" + _P)),
     ("z", re.compile(r"(?<![A-Za-z])[zZ]\s*=\s*(?P<stat>" + _NUMV + r")" + _SEP + _P)),
 ]
 
@@ -109,6 +114,7 @@ def normalize_stats_text(text):
     """Unify LaTeX math, full-width and typographic variants so one regex set fits all."""
     s = text or ""
     s = re.sub(r"\\chi\s*\^\s*\{?\s*2\s*\}?", "χ2", s)
+    s = re.sub(r"\\eta(?![A-Za-z])", "η", s)
     s = re.sub(r"\\(?:leq?|leqslant)\b", "≤", s)
     s = re.sub(r"\\(?:geq?|geqslant)\b", "≥", s)
     s = re.sub(r"\\(?:mathit|mathrm|textit|emph|text)\s*\{([^{}]*)\}", r"\1", s)
@@ -153,6 +159,10 @@ def extract_reported_tests(text):
                 continue
             spans.append((m.start(), m.end()))
             cmp_ = {"≤": "<=", "≥": ">="}.get(m.group("cmp"), m.group("cmp"))
+            if kind == "r_n":  # "r = .45, n = 30": df = n - 2
+                kind, df1 = "r", df1 - 2
+                if df1 < 1:
+                    continue
             tests.append({
                 "test": kind, "stat": stat, "statDecimals": _decimals(stat_token), "df1": df1, "df2": df2,
                 "comparison": cmp_, "p": p_value, "pDecimals": _decimals(m.group("p")),
@@ -245,6 +255,63 @@ def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
                 "oneTailedConsistent": one_tailed_ok,
             },
             "explanation": note + " 常见原因是统计量、自由度或 p 值的笔误，请对照原始分析输出复核。",
+        })
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# effect sizes implied by an F test (v1.6)
+# ---------------------------------------------------------------------------
+
+F_ANY_RE = re.compile(r"(?<![A-Za-z])F\s*(?:\(\s*(?P<a1>\d+)\s*,\s*(?P<a2>\d+(?:\.\d+)?)\s*\)|_?\s*\{?\s*(?P<b1>\d+)\s*,\s*(?P<b2>\d+(?:\.\d+)?)\s*\}?)"
+                      r"\s*=\s*(?P<stat>\d+(?:\.\d+)?)")
+PARTIAL_ETA_RE = re.compile(r"(?:partial\s*η\s*(?:\^?\s*2|²)|偏\s*η\s*(?:\^?\s*2|²)|η\s*_?\s*\{?\s*p\s*\}?\s*(?:\^?\s*\{?\s*2\s*\}?|²)|"
+                            r"η\s*(?:\^?\s*\{?\s*2\s*\}?|²)\s*_?\s*\{?\s*p\b\s*\}?)\s*=\s*(?P<v>0?\.\d+)", re.I)
+R2_RE = re.compile(r"(?<![A-Za-zΔ△∆])R\s*(?:\^?\s*\{?\s*2\s*\}?|²)\s*=\s*(?P<v>0?\.\d+)")
+R2_SKIP_RE = re.compile(r"(?:adj(?:usted)?\.?|调整(?:后)?的?|校正(?:后)?的?|Δ|△|∆|change|变化|增量|pseudo|伪|Nagelkerke|Cox|McFadden)\s*[-_ ]?\s*$", re.I)
+
+
+def _sentences_with_offsets(s):
+    start = 0
+    for m in re.finditer(r"[。；;\n]|\.\s+(?=[A-Z])", s):
+        yield start, s[start:m.end()]
+        start = m.end()
+    yield start, s[start:]
+
+
+def check_effect_sizes(text, source_label):
+    """Partial η² or R² next to F(df1, df2) must equal F·df1 / (F·df1 + df2) within rounding."""
+    s = normalize_stats_text(text)
+    findings = []
+    for _offset, sentence in _sentences_with_offsets(s):
+        fs = list(F_ANY_RE.finditer(sentence))
+        if len(fs) != 1:
+            continue  # several F tests in one sentence: cannot tell which effect size belongs to which
+        f = fs[0]
+        df1 = float(f.group("a1") or f.group("b1"))
+        df2 = float(f.group("a2") or f.group("b2"))
+        stat_tok = f.group("stat")
+        stat, half = float(stat_tok), 0.5 * 10 ** -_dec(stat_tok)
+        sizes = [("partial eta squared", m) for m in PARTIAL_ETA_RE.finditer(sentence)]
+        sizes += [("R2", m) for m in R2_RE.finditer(sentence) if not R2_SKIP_RE.search(sentence[max(0, m.start() - 14):m.start()])]
+        if len(sizes) != 1:
+            continue
+        name, m = sizes[0]
+        v_tok = m.group("v")
+        value, vhalf = float(v_tok), 0.5 * 10 ** -_dec(v_tok)
+        implied = lambda x: x * df1 / (x * df1 + df2)  # noqa: E731
+        lo, hi = implied(max(stat - half, 0.0)), implied(stat + half)
+        if hi >= value - vhalf - 1e-12 and lo <= value + vhalf + 1e-12:
+            continue
+        findings.append({
+            "type": "effect_size_inconsistent", "severity": "medium",
+            "location": f"{source_label}#正文:{re.sub(r'\s+', ' ', sentence.strip())[:70]}",
+            "stat": {"effectSize": name, "reported": value, "F": stat, "df1": df1, "df2": df2,
+                     "impliedValue": round(implied(stat), 3), "impliedRange": [round(lo, 4), round(hi, 4)]},
+            "explanation": ("偏 η² 由 F 和自由度唯一决定：ηp² = F·df1 / (F·df1 + df2)。" if name != "R2" else
+                            "回归整体 F 检验与 R² 互相决定：R² = F·df1 / (F·df1 + df2)。")
+                           + "按报告的 F 与自由度算出的值与报告值不符（已考虑四舍五入）。常见原因是 F、自由度或效应量抄错，"
+                             "或报告的是普通 η²、调整 R²、另一个模型的 R²；请对照原始分析输出复核。",
         })
     return findings
 
@@ -543,6 +610,40 @@ def _rows_layout(t, grid, source_label, chi_square_pvalue):
         p = grid[p_rows[0]][c] if p_rows and c < len(grid[p_rows[0]]) else ""
         findings += _check_pair(kind, tuple(cells), tuple(ns), stat, p, _tlabel(source_label, t, sr, c), chi_square_pvalue)
     return findings
+
+
+def count_summary_tables(rich_tables):
+    """How many tables have the two-group layout that check_summary_tables recomputes (whether or not a finding came out)."""
+    count = 0
+    for t in rich_tables or []:
+        grid = _texts(t)
+        if len(grid) < 2:
+            continue
+        context = " ".join([t.get("caption", ""), t.get("notes", "")] + [c for row in grid[:2] for c in row])
+        if SKIP_TABLE_RE.search(context):
+            continue
+        if _summary_layout(grid):
+            count += 1
+    return count
+
+
+def _summary_layout(grid):
+    """True when the grid has two group columns with n= and one t/χ² column, or two group rows with an n column and a t/χ² row."""
+    header_rows = 0
+    for i, row in enumerate(grid):
+        if any(MEAN_PM_RE.match(c or "") or COUNT_PCT_CELL_RE.match(c or "") for c in row[1:]):
+            break
+        header_rows = i + 1
+    if 0 < header_rows < len(grid):
+        ncols = max(len(r) for r in grid)
+        heads = [" ".join(grid[r][c] for r in range(header_rows) if c < len(grid[r]) and grid[r][c]) for c in range(ncols)]
+        groups = [c for c, h in enumerate(heads) if c > 0 and GROUP_N_RE.search(h) and not re.search(r"合计|总|total|overall|all", h, re.I)]
+        stats = [c for c, h in enumerate(heads) if c > 0 and STAT_COL_RE.match(re.sub(r"[（(].*[)）]", "", h))]
+        if len(groups) == 2 and len(stats) == 1:
+            return True
+    stat_rows = [r for r, row in enumerate(grid) if row and STAT_ROW_RE.match(row[0])]
+    return len(stat_rows) == 1 and sum(1 for r in range(stat_rows[0]) if grid[r] and re.search(r"组|group|arm", grid[r][0], re.I)
+                                       and not re.search(r"组别|group$", grid[r][0].strip(), re.I)) == 2
 
 
 def check_summary_tables(rich_tables, source_label, chi_square_pvalue):

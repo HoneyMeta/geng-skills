@@ -22,11 +22,14 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.5: reference verification and table arithmetic.** The AI checks the riskiest references online one by
-> one (does the work exist, is the entry right, does it say what the paper claims), after an offline pass that flags
-> years in the future, DOIs whose prefix belongs to another publisher, impossible arXiv ids and author–year citations
-> with no matching entry. Two-group comparison tables (mean ± SD, n (%)) get **t and χ² recomputed from the summary
-> data**, and percentages, totals and group sizes that do not add up are flagged. [Read more →](#-what-it-checks)
+> **New in v1.6: intervals, stars and effect sizes, plus AI-tool traces.** `OR = 1.52 (95% CI 1.10–2.10), P = 0.21`
+> (an interval and a p value that contradict each other), `0.050*** (0.045)` (three stars on a non-significant
+> coefficient), |r| > 1 in a correlation matrix, and partial η² or R² that do not follow from F are recomputed from
+> the numbers. References carrying `utm_source=chatgpt.com` or `oaicite` are checked first, and images whose metadata
+> marks them as AI-generated (IPTC, C2PA, Stable Diffusion) are listed. [Read more →](#-what-it-checks)
+>
+> v1.5: the AI verifies references online; t and χ² recomputed from two-group tables; table arithmetic; sample-size
+> ledger; figure and table numbering.
 
 > The name honours 耿同学 (Geng), whose public investigations of research misconduct inspired this tool. It is
 > meant for authors checking their own work, never for hiding misconduct.
@@ -82,6 +85,19 @@ Optional dependencies: `pip install -r requirements.txt`.
   and a flipped significance decision is high risk. A value that only fits if `±` is a standard error gets a
   separate info note. Degrees of freedom larger than any sample size in the paper are flagged, and a **sample-size
   ledger** (`sampleSizes`: every n with its sentence) lets the AI compare the abstract, methods, results and tables.
+- **Intervals, stars and effect sizes** (new in v1.6): for OR / HR / RR the estimate, the 95% CI and the p value
+  determine each other on the log scale. An interval that excludes 1 with P ≥ 0.05 (or includes 1 with P < 0.05) is
+  high risk; other mismatches, a lower bound above the upper one and an estimate outside its interval are flagged too,
+  in the text and in "OR (95% CI)" tables. Where a table note defines the stars, they must agree with the P column,
+  with `coefficient (SE)` (N ≥ 100; normal and small-df t readings both tried) or with r and the stated N. Correlation
+  matrices with |r| > 1, a diagonal other than 1 or mirrored cells that differ are flagged, and partial η² or R² must
+  follow from the `F(df1, df2)` in the same sentence. `t = 2.20, df = 28`, `F2,57 = 3.15` and `r = .45, n = 30` are
+  now recomputed as well.
+- **AI-tool traces** (new in v1.6): reference entries carrying `utm_source=chatgpt.com`, `oaicite` or `turn0search3`
+  are flagged and checked first (entries pasted from a chatbot answer are the likeliest to be wrong or not exist);
+  such markers in the body text get a note. Images whose metadata marks them as AI-generated (IPTC
+  `trainedAlgorithmicMedia`, C2PA, Stable Diffusion / ComfyUI parameters) are listed in `generatorMarkedImages`;
+  missing metadata proves nothing.
 - **Reference verification** (new in v1.5): every entry is parsed offline (GB/T 7714, APA, IEEE, Vancouver,
   best effort) and checked for years after today, reversed page ranges, malformed DOIs, **DOI prefixes that belong
   to a different publisher** than the journal (an IEEE journal with an Elsevier DOI), arXiv ids that contradict the

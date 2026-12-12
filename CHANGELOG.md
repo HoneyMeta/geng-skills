@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.6.0 (2026-12-12)
+
+- Ratio confidence intervals, new module `scripts/interval_check.py` (text and tables, offline):
+  - `ci_p_inconsistent`: OR / HR / RR (and 比值比 / 风险比) with a 90/95/99% CI and a p value; p recomputed from the
+    log-scale Wald interval over the rounding of every number (geometric centre also tried, 1.5× slack). high when the
+    interval's side of 1 contradicts the p value's side of alpha (`decisionError`), else medium;
+  - `ci_bounds_invalid` (medium): lower bound above the upper bound, estimate outside its interval, ratio bound ≤ 0;
+  - `ci_asymmetric` (low): estimate far from √(L·U);
+  - skipped: credible intervals, bootstrap / exact / profile-likelihood / Firth intervals, P for trend / interaction,
+    adjusted p values; "OR (95% CI)" columns and OR + 95% CI column pairs in tables.
+- Significance stars, new module `scripts/star_check.py` (only tables whose note defines the stars):
+  - `significance_star_mismatch` (medium; high with three or more cells in one table): stars against the P column,
+    against `coefficient (SE)` or `(t)` in regression tables (note must say what the brackets hold, N ≥ 100; p taken
+    between the normal and a t(30) reading, t(10) with clustered errors), and against r with the stated N (df = N − 2);
+  - `correlation_matrix_invalid` (medium): |r| > 1, diagonal other than 1 (unless the note says it holds reliabilities
+    or √AVE), mirrored cells that differ.
+- `stats_check`: new notations `t = 2.20, df = 28, P = …`, subscript `F2,57 = …`, `χ2 = 4.12, df = 1, P = …`,
+  `r = .45, n = 30, p = …` (df = n − 2); `effect_size_inconsistent` (medium): partial η² or R² in the same sentence as
+  `F(df1, df2)` must equal F·df1 / (F·df1 + df2) within rounding (plain η², adjusted R², ΔR² skipped); LaTeX `\eta`.
+- AI-tool traces: `reference_ai_tool_artifact` (medium, always `verifyFirst`, higher priority) for `utm_source=chatgpt.com`,
+  `oaicite`, `contentReference`, `turn0search3`, `【n†source】`, `chatgpt.com/share/`, `perplexity.ai/search` in a
+  reference entry; `ai_tool_artifact_in_text` (low) for the same markers in the body.
+- Images: zero-dependency metadata scan; each image gets `metadata` {software, markers} and the manifest lists
+  `generatorMarkedImages` (IPTC DigitalSourceType trainedAlgorithmicMedia / compositeWithTrainedAlgorithmicMedia in XMP
+  or C2PA, Stable Diffusion WebUI `parameters`, ComfyUI `prompt` + `workflow`, a generator name as software). Software
+  alone is context; missing metadata proves nothing.
+- `stats.summaryTablesChecked` now counts two-group tables checked, not findings. User-Agent `geng-skills/1.6`.
+
 ## 1.5.0 (2026-12-08)
 
 - Reference verification, new module `scripts/reference_audit.py`, always run by `data` (offline):

@@ -20,6 +20,7 @@ AI 写作工具编出来的文献尤其"像真的"——作者是常见名、题
 | `reference_pages_implausible` | 结束页小于起始页（`1123-35` 这类简写已补全后比较） | low |
 | `reference_doi_malformed` | 标为 DOI 的内容不是 `10.xxxx/…` 格式 | medium |
 | `reference_doi_publisher_mismatch` | 刊名属于某出版社（IEEE、ACM、Nature、Science、PNAS、PLOS、Frontiers、APS、JAMA、NEJM、Springer LNCS、MDPI、Elsevier 等），DOI 前缀却属于另一家 | medium |
+| `reference_ai_tool_artifact` | 条目里有 AI 对话工具的痕迹：`utm_source=chatgpt.com`、`oaicite`、`turn0search3`、`chatgpt.com/share/`、`perplexity.ai/search`（v1.6） | medium，必定 verifyFirst |
 | `reference_arxiv_inconsistent` | 条目年份早于 arXiv 编号的提交年份（low）；编号本身不可能存在，如月份 13、位数与年份不符、晚于今天（medium） | low / medium |
 | `author_year_citation_unmatched` | 正文作者–年份引用（`Smith et al. (2021)`、`(Smith & Lee, 2021; Wang, 2019)`、`张三等（2021）`）在文献列表里找不到这个作者；全文 ≥5 处作者–年份引用且 ≥5 条可解析条目才查 | medium |
 | `citation_year_mismatch` | 作者对得上，年份对不上 | low |
