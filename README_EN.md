@@ -22,14 +22,17 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.6: intervals, stars and effect sizes, plus AI-tool traces.** `OR = 1.52 (95% CI 1.10–2.10), P = 0.21`
-> (an interval and a p value that contradict each other), `0.050*** (0.045)` (three stars on a non-significant
-> coefficient), |r| > 1 in a correlation matrix, and partial η² or R² that do not follow from F are recomputed from
-> the numbers. References carrying `utm_source=chatgpt.com` or `oaicite` are checked first, and images whose metadata
-> marks them as AI-generated (IPTC, C2PA, Stable Diffusion) are listed. [Read more →](#-what-it-checks)
+> **New in v1.7: fewer false alarms, more of the common Chinese formats.** Section numbers, years and
+> hyperparameters in the text no longer enter the terminal-digit and Benford tests; the same method in a main table
+> and an ablation table, and identical sample-size columns, are no longer "duplicated data"; `[0, 6]` is no longer a
+> citation. On 48 Word documents we had at hand, the number with a high or medium data signal fell from 28 to 5 (one is a
+> deliberately fabricated test paper; the others are specification sheets and test reports whose numbers really do
+> repeat). New: `t=3.462，P=0.001` without degrees of freedom is checked against the bounds over every df;
+> baseline-characteristics tables with a `t/χ2值` row, `18/42` counts and multi-category variables; Wald, OR and 95% CI
+> against B and SE in regression tables; MS, F, P and totals in ANOVA tables. Near-duplicate image search is about
+> 3 times faster. [Read more →](#-what-it-checks)
 >
-> v1.5: the AI verifies references online; t and χ² recomputed from two-group tables; table arithmetic; sample-size
-> ledger; figure and table numbering.
+> v1.6: intervals, stars and effect sizes; AI-tool traces in references and images.
 
 > The name honours 耿同学 (Geng), whose public investigations of research misconduct inspired this tool. It is
 > meant for authors checking their own work, never for hiding misconduct.
@@ -63,9 +66,12 @@ Optional dependencies: `pip install -r requirements.txt`.
 
 ## 🔍 What it checks
 
-- **Numbers in tables and text**: terminal-digit uniformity, Benford's law, perfect arithmetic sequences,
-  duplicated data blocks and rows, GRIM and SPRITE-lite (on request). Reference-list years and page numbers are
-  excluded from the digit statistics.
+- **Numbers in tables**: terminal-digit uniformity, Benford's law, perfect arithmetic sequences,
+  duplicated data blocks and rows, GRIM and SPRITE-lite (on request). Since v1.7 numbers in the text (section
+  numbers, years, hyperparameters) no longer enter the digit tests: columns get the χ² test, and a whole table is
+  flagged when one final digit takes half of its values ("they all end in 5"). Duplicates carry their row labels
+  and column headers; the same method in two tables and identical count columns (n, Support, Params) are listed as
+  info only.
 - **Reported statistics** (new in v1.2): `t(28) = 2.20, p = .036`, `F(2, 57) = …`, `r(48) = …`, `χ2(1) = …` and
   `z = …` are recomputed from the statistic and degrees of freedom, statcheck-style, allowing for rounding.
   A flipped significance decision is high risk; a result that only matches a one-tailed test is low. Chinese
@@ -93,6 +99,14 @@ Optional dependencies: `pip install -r requirements.txt`.
   matrices with |r| > 1, a diagonal other than 1 or mirrored cells that differ are flagged, and partial η² or R² must
   follow from the `F(df1, df2)` in the same sentence. `t = 2.20, df = 28`, `F2,57 = 3.15` and `r = .45, n = 30` are
   now recomputed as well.
+- **Tests without degrees of freedom, baseline tables, regression and ANOVA tables** (new in v1.7):
+  `（t=3.462，P=0.001）` and `（χ2=4.865，P=0.027）`, the usual form in Chinese journals, are checked against the
+  p-value bounds over every possible df (t between df = 2 and df = ∞, χ² at least its df = 1 value); a p that no df
+  can give is flagged, high when it claims significance that no df allows. Plain t or χ² columns in tables get the
+  same check. Baseline-characteristics tables are read with a `t/χ2值` / `统计值` row, `18/42` counts and
+  multi-category variables (χ² with k − 1 df). Regression tables (logistic, Cox, linear) are recomputed row by row:
+  Wald = (B/SE)², t = B/SE, OR = e^B, 95% CI = exp(B ± 1.96·SE) and P. ANOVA tables: MS = SS/df,
+  F = MS/MS(error), P, and the total row of one-way tables.
 - **AI-tool traces** (new in v1.6): reference entries carrying `utm_source=chatgpt.com`, `oaicite` or `turn0search3`
   are flagged and checked first (entries pasted from a chatbot answer are the likeliest to be wrong or not exist);
   such markers in the body text get a note. Images whose metadata marks them as AI-generated (IPTC
@@ -135,13 +149,15 @@ Optional dependencies: `pip install -r requirements.txt`.
 - **Images**: every figure is extracted; byte-identical files, the same image inserted twice, and (new in v1.2)
   perceptual-hash near-duplicates: figures are split into panels and photo-like panels are compared under
   8 rotations/mirrorings, so resized, re-saved, cropped, rotated or mirrored reuse is found. Side-by-side preview
-  images are written for the model to inspect.
+  images are written for the model to inspect. Panel splitting runs in Pillow's C code since v1.7, about 3 times
+  faster on a document with a hundred figures.
 
 ## ⚠️ Limits
 
 Image comparison is within the paper only (no cross-paper database such as ImageTwin or Proofig);
-p-value recomputation needs the full statistic and degrees of freedom in the text, or a two-group table with known
-group sizes (multi-group ANOVA tables and paired t tests are not covered); offline reference checks cannot catch a
+p-value recomputation needs the full statistic and degrees of freedom in the text, a t or χ² without df (bounds
+only, so small errors pass), a two-group table with known group sizes, or a regression or ANOVA table (multi-group
+mean tables and paired t-test summaries are not covered); digit tests read tables and raw data only; offline reference checks cannot catch a
 well-formatted reference to a work that does not exist, which is what the AI's online check is for; Crossref verification only
 covers works registered with Crossref, so "not found" means "check by hand", not "does not exist". Baseline
 verification only covers baselines that cite a reference; paywalled papers, scanned PDFs and numbers shown only

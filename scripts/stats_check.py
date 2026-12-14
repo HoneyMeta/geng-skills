@@ -260,6 +260,95 @@ def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
 
 
 # ---------------------------------------------------------------------------
+# t / χ² written without degrees of freedom (v1.7): "（t=3.462，P=0.001）", "（χ2=4.865，P=0.027）"
+# ---------------------------------------------------------------------------
+
+_P_UNIT = r"(?!\s*(?:MPa|kPa|Pa|kW|mW|W|N|bar|atm|mmHg|Hz|V|A|J|%))"
+NODF_PATTERNS = [
+    ("t", re.compile(r"(?<![A-Za-z])t\s*值?\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*" + _P + _P_UNIT)),
+    ("chi2", re.compile(r"(?:χ2|chi\s*-?\s*square[d]?|X2)\s*值?\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*" + _P + _P_UNIT, re.I)),
+]
+# a "t = …, P = …" pair counts as a test only in a sentence that talks about a comparison (excludes "取 t=10, P=0.5 仿真")
+COMPARISON_CONTEXT_RE = re.compile(r"差异|统计学|显著|比较|高于|低于|优于|劣于|无明显|检验|significan|differ|higher|lower|compared|\bthan\b|t-?test",
+                                   re.I)
+
+
+def extract_tests_without_df(text):
+    """t / χ² with a P value but no df. Skips anything extract_reported_tests already reads (it carries df)."""
+    s = normalize_stats_text(text)
+    taken = [(t["offset"], t["offset"] + len(t["raw"]) + 8) for t in extract_reported_tests(text)]
+    out = []
+    for kind, pattern in NODF_PATTERNS:
+        for m in pattern.finditer(s):
+            if any(a <= m.start() < b for a, b in taken):
+                continue
+            start = max(s.rfind("。", 0, m.start()), s.rfind(". ", 0, m.start()), s.rfind(";", 0, m.start())) + 1
+            ends = [x for x in (s.find("。", m.end()), s.find(". ", m.end())) if x != -1]
+            sentence = s[start:min(ends) if ends else len(s)]
+            if kind == "t" and not COMPARISON_CONTEXT_RE.search(sentence):
+                continue
+            tok = m.group("stat").replace(" ", "")
+            try:
+                stat, p_value = abs(_to_float(tok)), _to_float(m.group("p"))
+            except ValueError:
+                continue
+            out.append({"test": kind, "stat": stat, "statDecimals": _decimals(tok),
+                        "comparison": {"≤": "<=", "≥": ">="}.get(m.group("cmp"), m.group("cmp")),
+                        "p": p_value, "pDecimals": _decimals(m.group("p")),
+                        "raw": re.sub(r"\s+", " ", m.group(0)).strip(), "offset": m.start()})
+    out.sort(key=lambda t: t["offset"])
+    return out
+
+
+def p_bounds_without_df(kind, stat, stat_decimals, chi_square_pvalue):
+    """Range of p over every df: t between df = ∞ (z) and df = 2; χ² at least its df = 1 value. Rounding of the statistic included."""
+    half = 0.5 * 10 ** -(stat_decimals if stat_decimals is not None else 6)
+    hi_stat, lo_stat = stat + half, max(stat - half, 0.0)
+    if kind == "t":
+        return p_z(hi_stat), p_t(lo_stat, 2)
+    return chi_square_pvalue(hi_stat, 1), 1.0
+
+
+def judge_without_df(kind, stat, stat_decimals, cmp_, p, p_decimals, chi_square_pvalue, alpha=0.05):
+    """None when the p fits some df, else (severity, lo, hi, oneTailed)."""
+    lo, hi = p_bounds_without_df(kind, stat, stat_decimals, chi_square_pvalue)
+    if any(math.isnan(v) for v in (lo, hi)) or _consistent(lo, hi, cmp_, p, p_decimals):
+        return None
+    one = kind == "t" and _consistent(lo / 2, hi / 2, cmp_, p, p_decimals)
+    claimed_sig = cmp_ in ("<", "<=", "=") and p <= alpha
+    decision = claimed_sig and lo >= alpha and not one
+    return ("high" if decision else "low" if one else "medium"), lo, hi, one
+
+
+def check_tests_without_df(text, source_label, chi_square_pvalue, alpha=0.05):
+    findings = []
+    for test in extract_tests_without_df(text):
+        verdict = judge_without_df(test["test"], test["stat"], test["statDecimals"], test["comparison"], test["p"],
+                                   test["pDecimals"], chi_square_pvalue, alpha)
+        if not verdict:
+            continue
+        severity, lo, hi, one = verdict
+        name = "t" if test["test"] == "t" else "χ²"
+        if one:
+            note = "按单尾检验可以对上；若文中未说明使用单尾检验，请补充说明或改正。"
+        elif severity == "high":
+            note = f"文中没写自由度，但无论自由度取多少，这个 {name} 值都达不到 α=0.05 的显著水平，与报告的 P 值结论相反。"
+        else:
+            note = f"文中没写自由度；按所有可能的自由度推算，这个 {name} 值对应的 P 值都落不到报告的 P 值上。"
+        findings.append({
+            "type": "reported_p_inconsistent",
+            "severity": severity,
+            "location": f"{source_label}#正文:{test['raw'][:60]}",
+            "stat": {"test": test["test"], "statistic": test["stat"], "df1": None, "df2": None, "dfUnknown": True,
+                     "reported": f"p {test['comparison']} {test['p']:g}", "pBounds": [round(lo, 6), round(hi, 6)],
+                     "decisionError": severity == "high", "oneTailedConsistent": one},
+            "explanation": note + (" t 的界限取自由度 2 到无穷大，χ² 的下界取自由度 1，并考虑了统计量的四舍五入。"
+                                   "请对照原始分析输出复核统计量或 P 值，并建议补写自由度。"),
+        })
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # effect sizes implied by an F test (v1.6)
 # ---------------------------------------------------------------------------
 
@@ -303,9 +392,10 @@ def check_effect_sizes(text, source_label):
         lo, hi = implied(max(stat - half, 0.0)), implied(stat + half)
         if hi >= value - vhalf - 1e-12 and lo <= value + vhalf + 1e-12:
             continue
+        where = re.sub(r"\s+", " ", sentence.strip())[:70]  # no backslash inside an f-string: a SyntaxError before Python 3.12
         findings.append({
             "type": "effect_size_inconsistent", "severity": "medium",
-            "location": f"{source_label}#正文:{re.sub(r'\s+', ' ', sentence.strip())[:70]}",
+            "location": f"{source_label}#正文:{where}",
             "stat": {"effectSize": name, "reported": value, "F": stat, "df1": df1, "df2": df2,
                      "impliedValue": round(implied(stat), 3), "impliedRange": [round(lo, 4), round(hi, 4)]},
             "explanation": ("偏 η² 由 F 和自由度唯一决定：ηp² = F·df1 / (F·df1 + df2)。" if name != "R2" else
@@ -356,13 +446,16 @@ COUNT_PCT_CELL_RE = re.compile(r"^\s*(\d+)\s*[（(]\s*(\d+(?:\.\d+)?)\s*[%％]?\
 STAT_CELL_RE = re.compile(r"^\s*([-−]?\d+(?:\.\d+)?)\s*[*†‡a-c]*\s*$")
 P_CELL_RE = re.compile(r"^\s*(?:[Pp]\s*)?(<=|>=|=|<|>|≤|≥|＜|＞|＝)?\s*(0?\.\d+|1(?:\.0+)?|0)\s*[*†‡]*\s*$")
 GROUP_N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*(\d+)")
-STAT_COL_RE = re.compile(r"^\s*(?:t|χ\s*2|χ²|X2|t\s*/\s*χ\s*2|χ\s*2\s*/\s*t|t\s*/\s*χ²|χ²\s*/\s*t|统计量|检验值|"
+STAT_COL_RE = re.compile(r"^\s*(?:t|χ\s*2|χ²|X2|t\s*/\s*χ\s*2|χ\s*2\s*/\s*t|t\s*/\s*χ²|χ²\s*/\s*t|统计量|统计值|检验值|"
                          r"test\s+statistic|statistic)\s*(?:值)?\s*$", re.I)
 P_COL_RE = re.compile(r"^\s*(?:P|p)\s*(?:值|-?\s*value)?\s*$")
 SKIP_TABLE_RE = re.compile(r"配对|paired|前后|治疗前|干预前|重复测量|repeated|F\s*值|秩和|Mann|Wilcoxon|Kruskal|中位数|median|"
                            r"M\s*[(（]\s*P\s*25|IQR|四分位|ANOVA|方差分析|Fisher|校正|adjusted|协方差", re.I)
 SKIP_STAT_HEADER_RE = re.compile(r"^\s*(?:F|Z|z|U|H|W)\s*(?:值)?\s*$")
-STAT_ROW_RE = re.compile(r"^\s*(t|χ\s*2|χ²|X2)\s*(?:值)?\s*$", re.I)
+STAT_ROW_RE = re.compile(r"^\s*(t|χ\s*2|χ²|X2|t\s*/\s*(?:χ\s*2|χ²|X2)|(?:χ\s*2|χ²|X2)\s*/\s*t|统计值|统计量|检验值)\s*(?:值)?\s*$",
+                         re.I)
+# v1.7："18/42" 这类“男/女”“有/无”的人数写法；只有 a+b 恰好等于该组例数时才当作 2×2 计数（排除 120/80 mmHg）
+RATIO_CELL_RE = re.compile(r"^\s*(\d+)\s*[/∶:]\s*(\d+)\s*$")
 P_ROW_RE = re.compile(r"^\s*P\s*(?:值)?\s*$", re.I)
 
 
@@ -493,7 +586,7 @@ def _check_pair(kind, cells, ns, stat_text, p_text, where, chi_square_pvalue, al
                 })
         return findings
     # chi-square, single-row 2×2
-    counts = [int(COUNT_PCT_CELL_RE.match(cell).group(1)) for cell in cells]
+    counts = [_count_cell(cell) for cell in cells]
     a, c = counts
     b, d = n1 - a, n2 - c
     if b < 0 or d < 0:
@@ -532,12 +625,88 @@ def _check_pair(kind, cells, ns, stat_text, p_text, where, chi_square_pvalue, al
     return findings
 
 
-def _kind(c1, c2):
+def _count_cell(cell):
+    m = COUNT_PCT_CELL_RE.match(cell or "") or RATIO_CELL_RE.match(cell or "")
+    return int(m.group(1))
+
+
+def _kind(c1, c2, ns=None):
     if MEAN_PM_RE.match(c1 or "") and MEAN_PM_RE.match(c2 or ""):
         return "t"
     if COUNT_PCT_CELL_RE.match(c1 or "") and COUNT_PCT_CELL_RE.match(c2 or ""):
         return "chi2"
+    if ns:
+        ms = [RATIO_CELL_RE.match(c or "") for c in (c1, c2)]
+        if all(ms) and all(int(m.group(1)) + int(m.group(2)) == n for m, n in zip(ms, ns)):
+            return "chi2"
     return None
+
+
+def chi2_rx2(rows):
+    """Pearson χ² for a k×2 table given as [(count in group 1, count in group 2), ...]; None when expected counts are too small."""
+    n1, n2 = sum(r[0] for r in rows), sum(r[1] for r in rows)
+    n = n1 + n2
+    if n1 <= 0 or n2 <= 0:
+        return None
+    expected = []
+    x = 0.0
+    for a, b in rows:
+        tot = a + b
+        if tot == 0:
+            return None
+        for obs, col in ((a, n1), (b, n2)):
+            e = tot * col / n
+            expected.append(e)
+            x += (obs - e) ** 2 / e
+    if min(expected) < 1 or sum(1 for e in expected if e < 5) > 0.2 * len(expected):
+        return None
+    return x
+
+
+def _check_block(rows_cells, ns, stat_text, p_text, where, chi_square_pvalue, alpha=0.05):
+    """A categorical variable spread over k rows of n(%) (性别 男/女，文化程度 初中/高中/大专): Pearson χ² with df = k−1."""
+    stat_m = STAT_CELL_RE.match(stat_text or "")
+    if not stat_m:
+        return []
+    counts = [(_count_cell(c1), _count_cell(c2)) for c1, c2 in rows_cells]
+    if (sum(a for a, _b in counts), sum(b for _a, b in counts)) != tuple(ns):
+        return []  # categories do not add up to the group sizes (missing category or a sub-item list)
+    pearson = chi2_rx2(counts)
+    if pearson is None:
+        return []
+    k = len(counts)
+    df = k - 1
+    values = {"pearson": pearson}
+    if k == 2:
+        (a, c), (b, d) = counts
+        values["yates"] = chi2_2x2(a, b, c, d, yates=True)
+    token = stat_m.group(1).replace("−", "-")
+    reported, half = abs(float(token)), 0.5 * 10 ** -_dec(token)
+    findings = []
+    if not any(abs(v - reported) <= half + 1e-9 for v in values.values()):
+        rep_sig = chi_square_pvalue(reported, df) < alpha
+        flip = all(rep_sig != (chi_square_pvalue(v, df) < alpha) for v in values.values())
+        findings.append({
+            "type": "reported_chi2_inconsistent", "severity": "high" if flip else "medium", "location": where,
+            "stat": {"categories": k, "counts": [list(c) for c in counts], "n": list(ns), "df": df, "reported": token,
+                     **{key: round(v, 3) for key, v in values.items()}, "significanceFlip": flip},
+            "explanation": ("按表中各类别的例数重算 %d×2 χ²（自由度 %d%s），与报告的 χ² 值不符。" % (k, df, "，Pearson 与连续性校正都试过" if k == 2 else "")
+                            + ("重算后 α=0.05 的显著性结论与报告相反。" if flip else "")
+                            + "请核对各类别例数或统计量；若用的是 Fisher 精确检验、趋势检验或秩和检验，请在表注说明。"),
+        })
+        return findings
+    pc = _p_cell(p_text)
+    if pc:
+        cmp_, p, pdec = pc
+        p_lo, p_hi = chi_square_pvalue(reported + half, df), chi_square_pvalue(max(reported - half, 0.0), df)
+        if not _consistent(p_lo, p_hi, cmp_, p, pdec):
+            findings.append({
+                "type": "reported_p_inconsistent", "severity": "medium", "location": where + " P",
+                "stat": {"test": "chi2", "statistic": reported, "df1": df, "reported": f"P {cmp_} {p:g}",
+                         "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]},
+                "explanation": "按表中的 χ² 值（自由度 %d = 类别数 − 1）重算的 P 值与表中 P 不符（已考虑 χ² 的四舍五入）。" % df,
+            })
+    return findings
 
 
 def _columns_layout(t, grid, source_label, chi_square_pvalue):
@@ -560,22 +729,54 @@ def _columns_layout(t, grid, source_label, chi_square_pvalue):
     sc = stat_cols[0]
     pcol = p_cols[0] if p_cols else None
     findings = []
-    for r in range(header_rows, len(grid)):
+    width = max(c1, c2, sc)
+
+    def count_row(i):
+        """Row i is a category row: n(%) in both groups and nothing in the statistic column."""
+        row_i = grid[i] if i < len(grid) else None
+        return (row_i is not None and width < len(row_i) and COUNT_PCT_CELL_RE.match(row_i[c1] or "")
+                and COUNT_PCT_CELL_RE.match(row_i[c2] or "") and not (row_i[sc] or "").strip())
+
+    def p_of(row):
+        return row[pcol] if pcol is not None and pcol < len(row) else ""
+
+    r = header_rows
+    while r < len(grid):
         row = grid[r]
-        if max(c1, c2, sc) >= len(row):
+        if width >= len(row):
+            r += 1
             continue
         label = row[0] if row else ""
         if SKIP_TABLE_RE.search(label):
+            r += 1
             continue
-        kind = _kind(row[c1], row[c2])
-        if not kind or not (row[sc] or "").strip():
+        stat_text = (row[sc] or "").strip()
+        # v1.7：多类别变量——变量名一行带统计量（两组格为空），或第一个类别行带统计量，下面 k 行是各类别的 n(%)
+        if stat_text and not (row[c1] or "").strip() and not (row[c2] or "").strip():
+            end = r + 1
+            while count_row(end):
+                end += 1
+            if 2 <= end - r - 1 <= 6:
+                block = [(grid[i][c1], grid[i][c2]) for i in range(r + 1, end)]
+                findings += _check_block(block, (n1, n2), stat_text, p_of(row), _tlabel(source_label, t, r, sc), chi_square_pvalue)
+            r = max(end, r + 1)
             continue
-        if kind == "chi2":
-            nxt = grid[r + 1] if r + 1 < len(grid) else None
-            if nxt and max(c1, c2, sc) < len(nxt) and _kind(nxt[c1], nxt[c2]) == "chi2" and not (nxt[sc] or "").strip():
-                continue  # a multi-category variable: not a single-row 2×2
-        findings += _check_pair(kind, (row[c1], row[c2]), (n1, n2), row[sc], row[pcol] if pcol is not None and pcol < len(row) else "",
+        kind = _kind(row[c1], row[c2], (n1, n2))
+        if not kind or not stat_text:
+            r += 1
+            continue
+        if kind == "chi2" and COUNT_PCT_CELL_RE.match(row[c1] or "") and count_row(r + 1):
+            end = r + 1
+            while count_row(end):
+                end += 1
+            if end - r <= 6:
+                block = [(grid[i][c1], grid[i][c2]) for i in range(r, end)]
+                findings += _check_block(block, (n1, n2), stat_text, p_of(row), _tlabel(source_label, t, r, sc), chi_square_pvalue)
+            r = end
+            continue
+        findings += _check_pair(kind, (row[c1], row[c2]), (n1, n2), row[sc], p_of(row),
                                 _tlabel(source_label, t, r, sc), chi_square_pvalue)
+        r += 1
     return findings
 
 
@@ -603,7 +804,7 @@ def _rows_layout(t, grid, source_label, chi_square_pvalue):
         if c == n_col:
             continue
         cells = [grid[r][c] if c < len(grid[r]) else "" for r in group_rows]
-        kind = _kind(*cells)
+        kind = _kind(cells[0], cells[1], tuple(ns))
         if not kind:
             continue
         stat = grid[sr][c] if c < len(grid[sr]) else ""
@@ -661,6 +862,66 @@ def check_summary_tables(rich_tables, source_label, chi_square_pvalue):
             found = _rows_layout(t, grid, source_label, chi_square_pvalue)
         findings += found
     return findings
+
+
+PURE_T_RE = re.compile(r"^\s*t\s*(?:值)?\s*$")
+PURE_CHI2_RE = re.compile(r"^\s*(?:χ\s*2|χ²|X2)\s*(?:值)?\s*$", re.I)
+TABLE_TEST_CONTEXT_RE = re.compile(r"比较|检验|差异|组|group|vs\.?|versus|compar|differ", re.I)
+
+
+def check_table_tests_without_df(rich_tables, source_label, chi_square_pvalue, alpha=0.05):
+    """v1.7: a table with a plain t or χ² column (or row) and a P column (or row) whose layout the two-group recompute
+    cannot read (no n in the header, paired or adjusted tests…): check each P against the bounds over every df."""
+    findings, checked = [], 0
+    for t in rich_tables or []:
+        grid = _texts(t)
+        if len(grid) < 2 or _summary_layout(grid):
+            continue
+        context = " ".join([t.get("caption", "")] + [c for row in grid[:2] for c in row] + [row[0] for row in grid if row])
+        if not TABLE_TEST_CONTEXT_RE.search(context):
+            continue
+        pairs = []  # (kind, stat text, p text, where)
+        head = grid[0]
+        stat_cols = [(c, "t" if PURE_T_RE.match(h) else "chi2") for c, h in enumerate(head)
+                     if c > 0 and (PURE_T_RE.match(h or "") or PURE_CHI2_RE.match(h or ""))]
+        p_cols = [c for c, h in enumerate(head) if c > 0 and P_COL_RE.match(h or "")]
+        if len(stat_cols) == 1 and len(p_cols) == 1:
+            sc, kind = stat_cols[0]
+            for r in range(1, len(grid)):
+                row = grid[r]
+                if max(sc, p_cols[0]) < len(row):
+                    pairs.append((kind, row[sc], row[p_cols[0]], _tlabel(source_label, t, r, sc)))
+        else:
+            stat_rows = [(r, "t" if PURE_T_RE.match(row[0]) else "chi2") for r, row in enumerate(grid)
+                         if row and (PURE_T_RE.match(row[0] or "") or PURE_CHI2_RE.match(row[0] or ""))]
+            p_rows = [r for r, row in enumerate(grid) if row and P_ROW_RE.match(row[0] or "")]
+            if len(stat_rows) == 1 and len(p_rows) == 1:
+                sr, kind = stat_rows[0]
+                for c in range(1, len(grid[sr])):
+                    if c < len(grid[p_rows[0]]):
+                        pairs.append((kind, grid[sr][c], grid[p_rows[0]][c], _tlabel(source_label, t, sr, c)))
+        cells = [(k, STAT_CELL_RE.match(s or ""), _p_cell(p), w) for k, s, p, w in pairs if (s or "").strip() and (p or "").strip()]
+        if not cells or any(m is None or pc is None for _k, m, pc, _w in cells):
+            continue  # one unreadable cell means the column is not what we think it is
+        for kind, m, pc, where in cells:
+            checked += 1
+            token = m.group(1).replace("−", "-")
+            cmp_, p, pdec = pc
+            verdict = judge_without_df(kind, abs(float(token)), _dec(token), cmp_, p, pdec, chi_square_pvalue, alpha)
+            if not verdict:
+                continue
+            severity, lo, hi, one = verdict
+            findings.append({
+                "type": "reported_p_inconsistent", "severity": severity, "location": where + " P",
+                "stat": {"test": kind, "statistic": abs(float(token)), "df1": None, "dfUnknown": True,
+                         "reported": f"P {cmp_} {p:g}", "pBounds": [round(lo, 6), round(hi, 6)],
+                         "decisionError": severity == "high", "oneTailedConsistent": one},
+                "explanation": ("表里没有能确定自由度的例数，按所有可能的自由度推算（t 取自由度 2 到无穷大，χ² 下界取自由度 1），"
+                                "这个统计量对应的 P 值都落不到表中的 P 值上。"
+                                + ("显著性结论与报告相反。" if severity == "high" else "")
+                                + ("按单尾检验可以对上，请在表注说明。" if one else "")),
+            })
+    return findings, checked
 
 
 def check_df_vs_sample(text, ledger, source_label):

@@ -174,9 +174,27 @@ def check_duplicate_entries(entries, source_label):
     return findings
 
 
+INTERVAL_WORD_RE = re.compile(r"区间|范围|限制在|限定在|归一化|取值|∈|之间|介于|\bbetween\b|\branges?\b|\bwithin\b|\binterval\b",
+                              re.I)
+
+
+def is_interval_bracket(text, m):
+    """[0, 6]、“范围为[1, 100]”这类数学区间，不是引用编号。
+    含 0 的一律跳过（文献从 1 编号）；两个数的方括号前后 12 个字符内有“区间 / 范围 / 之间 / between”等词时跳过。"""
+    nums = re.findall(r"\d+", m.group(1))
+    if any(int(n) == 0 for n in nums):
+        return True
+    if len(nums) == 2:
+        around = text[max(0, m.start() - 12):m.start()] + " " + text[m.end():m.end() + 12]
+        return bool(INTERVAL_WORD_RE.search(around))
+    return False
+
+
 def check_numeric_citations(body_text, entries, source_label):
     cited = []
     for m in CITE_BRACKET_RE.finditer(body_text or ""):
+        if is_interval_bracket(body_text, m):
+            continue
         cited.extend(expand_citation_numbers(m.group(1)))
     if not cited or not entries:
         return []
@@ -279,7 +297,7 @@ def check_latex_citations(cited, entries, source_label):
 # Crossref verification (opt-in, network)
 # ---------------------------------------------------------------------------
 
-USER_AGENT = "geng-skills/1.6 (+https://github.com/HoneyMeta/geng-skills)"
+USER_AGENT = "geng-skills/1.7 (+https://github.com/HoneyMeta/geng-skills)"
 
 
 def crossref_get(url, mailto=None, timeout=20):

@@ -64,6 +64,7 @@ import rawdata_check  # noqa: E402
 import reference_audit  # noqa: E402
 import refs_check  # noqa: E402
 import interval_check  # noqa: E402
+import model_table_check  # noqa: E402
 import star_check  # noqa: E402
 import stats_check  # noqa: E402
 import table_math_check  # noqa: E402
@@ -460,35 +461,104 @@ def load_source(input_path):
 # 把表格转成数值序列（列、行）
 # ---------------------------------------------------------------------------
 
+CELL_CITATION_RE = re.compile(r"[\[［]\s*\d{1,4}(?:\s*[-–—~,，、]\s*\d{1,4})*\s*[\]］]")
+
+
+def is_cited_label(cell):
+    """"CAM++ [14]"、"文献方法[3]" 这类带引用编号的方法名：唯一的数字在方括号里，不是数据。"""
+    rest = CELL_CITATION_RE.sub("", cell or "")
+    return rest != (cell or "") and bool(re.search(r"[A-Za-z一-鿿]", rest)) and not re.search(r"\d", rest)
+
+
 def table_numeric_series(table):
     """从一张表抽出每列、每行的数值序列。返回 dict:
-    {'columns': [...], 'sdColumns': {列号: [...]}, 'rows': [...], 'rowKeys': [...]}，
+    {'columns': [...], 'sdColumns': {列号: [...]}, 'rows': [...], 'rowKeys': [...],
+     'rowLabels': [...], 'columnHeaders': [...], 'columnRows': [...], 'rowColumns': [...]}，
     每个序列是 [(float, cleaned_str), ...]。"均值 ± SD" 单元格的均值进 columns/rows，SD 进 sdColumns；
-    rowKeys 是整行全部数字（含 SD），用于重复行比对。"""
+    rowKeys 是整行全部数字（含 SD），用于重复行比对。rowLabels 是每行第一个非数字单元格（方法名、类别名），
+    columnHeaders 是表头行（数字单元格不到一半的前几行）在该列的文字；columnRows / rowColumns
+    记录列序列每个值来自哪一行、行序列每个值来自哪一列。"""
     # 规整列数
     ncols = max((len(r) for r in table), default=0)
     columns = [[] for _ in range(ncols)]
+    column_rows = [[] for _ in range(ncols)]
     sd_columns = defaultdict(list)
     rows = []
     row_keys = []
-    for r in table:
+    row_columns = []
+    row_labels = []
+    header_cells = [[] for _ in range(ncols)]
+    in_header = True
+    for ri, r in enumerate(table):
         row_vals = []
         row_key = []
+        row_cols = []
+        label = ""
+        filled = 0
         for ci in range(ncols):
             cell = r[ci] if ci < len(r) else ""
-            parsed = parse_cell_numbers(cell)
+            if cell.strip():
+                filled += 1
+            parsed = None if is_cited_label(cell) else parse_cell_numbers(cell)
             if parsed is None:
+                if not label and cell.strip():
+                    label = cell.strip()
                 continue
             main, sd = parsed
             columns[ci].append(main)
+            column_rows[ci].append(ri)
             row_vals.append(main)
+            row_cols.append(ci)
             row_key.append(main[1])
             if sd is not None:
                 sd_columns[ci].append(sd)
                 row_key.append("±" + sd[1])
+        if in_header and filled and len(row_vals) * 2 < filled:
+            for ci in range(ncols):
+                cell = (r[ci] if ci < len(r) else "").strip()
+                if cell and cell not in header_cells[ci]:
+                    header_cells[ci].append(cell)
+        elif filled:
+            in_header = False
         rows.append(row_vals)
         row_keys.append(row_key)
-    return {"columns": columns, "sdColumns": dict(sd_columns), "rows": rows, "rowKeys": row_keys}
+        row_columns.append(row_cols)
+        row_labels.append(label)
+    return {"columns": columns, "sdColumns": dict(sd_columns), "rows": rows, "rowKeys": row_keys,
+            "rowLabels": row_labels, "columnHeaders": [" ".join(h) for h in header_cells],
+            "columnRows": column_rows, "rowColumns": row_columns}
+
+
+# 同一对象：标签规整后相同、一个是另一个括号里的别名（"CQT + CAM (CAM++)" 与 "CAM++"），或都指本文方法
+_CITE_IN_LABEL_RE = re.compile(r"[\[［]\s*\d[\d\s,，、\-–]*[\]］]")
+_PAREN_RE = re.compile(r"[(（]([^()（）]*)[)）]")
+OURS_LABEL_RE = re.compile(r"\bours\b|\bproposed\b|本文|所提|我们的|本研究", re.I)
+
+
+def _norm_label(s):
+    return re.sub(r"[\s\-_·:：,，.。*†‡§]+", "", s.lower())
+
+
+def label_aliases(label):
+    label = _CITE_IN_LABEL_RE.sub(" ", label or "").strip()
+    if not label:
+        return set()
+    out = {_norm_label(label), _norm_label(_PAREN_RE.sub(" ", label))}
+    out.update(_norm_label(m.group(1)) for m in _PAREN_RE.finditer(label))
+    return {a for a in out if a}
+
+
+def same_entity(a, b):
+    if not a or not b:
+        return False
+    if OURS_LABEL_RE.search(a) and OURS_LABEL_RE.search(b):
+        return True
+    return bool(label_aliases(a) & label_aliases(b))
+
+
+# 计数类表头：样本数 / Support / n / 参数量 这类整数列在不同表里相同是正常的（同一测试集、同一模型）
+COUNT_HEADER_RE = re.compile(r"样本数|样本量|例数|数量|个数|人数|support|samples?\b|^#|^[nN]$|^[nN]\s*[(（=]|params?\b|参数量|\bsize\b",
+                             re.I)
 
 
 def is_trivial_series(series):
@@ -558,6 +628,38 @@ def check_terminal_digits(numbers, location, min_n=30, min_n_exact=12):
     }
 
 
+def check_dominant_terminal_digit(numbers, location, min_n=12, share=0.5):
+    """整张表里一半以上的数末位相同（耿同学的“末尾全是 5”）。
+
+    一张表混着不同量纲，不做整体卡方，只看“某一位独占一半以上”，用精确二项检验 ×10（Bonferroni）。
+    末位 0 偏多几乎总是补零或取整（4.00、95.10、整十的设定值），记为 info，不计入风险。"""
+    digits = [last_significant_digit(c) for (v, c) in numbers
+              if significant_digit_count(c) >= 2 and not is_year_like(v, c)]
+    digits = [d for d in digits if d is not None]
+    if len(digits) < min_n:
+        return None
+    counts = Counter(digits)
+    top_digit, top_count = counts.most_common(1)[0]
+    if top_count / len(digits) < share:
+        return None
+    p = min(1.0, 10 * binomial_upper_tail(top_count, len(digits), 0.1))
+    severity = "high" if p < 1e-6 else "medium" if p < 1e-3 else "low" if p < 0.01 else None
+    if severity is None:
+        return None
+    zero = top_digit == "0"
+    return {
+        "type": "terminal_digit_uniformity",
+        "severity": "info" if zero else severity,
+        "location": location,
+        "stat": {"n": len(digits), "method": "exact-binomial(dominant digit)", "chi2": None, "dof": None, "pValue": p,
+                  "distribution": {str(d): counts.get(str(d), 0) for d in range(10)}, "dominantDigit": top_digit,
+                  "dominantShare": round(top_count / len(digits), 3), "scope": "table"},
+        "explanation": ("这张表里一半以上的数末位是 0，多为补零或取整（4.00、95.10、整十的设定值），通常无需处理。" if zero else
+                        "这张表里一半以上的数末位数字相同。真实测量数据的末位数字通常接近均匀，"
+                        "需确认是否由刻度、单位换算或取整造成；没有正当原因时是数据编造的典型信号。"),
+    }
+
+
 def check_benford(numbers, location, min_n=50):
     """首位数字 Benford 检验（适用于跨多个数量级的数据）。"""
     firsts = [first_significant_digit(c) for (_v, c) in numbers]
@@ -620,11 +722,29 @@ def check_arithmetic_progression(series_vals, location, min_len=5, tol=1e-9):
     return None
 
 
-def check_duplicate_blocks(all_series, min_block=4, covered=None):
+def _block_is_expected(occ, length, meta):
+    """重复数据块是否属于正常情形：
+    - 整数块且每处所在列的表头都是计数类（样本数 / Support / n / 参数量）——同一测试集、同一模型；
+    - 都是行序列、分属不同的表、行标签指同一对象——主表与消融表里的同一方法。"""
+    if not meta or any(loc not in meta for loc, _i in occ):
+        return None
+    infos = [meta[loc] for loc, _i in occ]
+    block_vals = infos[0]["values"][occ[0][1]:occ[0][1] + length]
+    if all("." not in c for c in block_vals) and all(
+            m["kind"] == "col" and COUNT_HEADER_RE.search(m["header"] or "") for m in infos):
+        return "count_column"
+    if (all(m["kind"] == "row" for m in infos) and len({m["table"] for m in infos}) == len(infos)
+            and all(same_entity(a["label"], b["label"]) for a, b in zip(infos, infos[1:]))):
+        return "same_entity"
+    return None
+
+
+def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None):
     """在所有数值序列里寻找重复的数据块（>=min_block 个数完全相同的子序列）。
 
     重叠的滑动窗口会合并成"最长重复段"，一段重复数据只报一条；
-    covered 里的 (位置, 长度) 表示已被 duplicate_row 报过的整行，不再重复报。"""
+    covered 里的 (位置, 长度) 表示已被 duplicate_row 报过的整行，不再重复报。
+    meta（位置 -> 表号/行列/表头/行标签）可选：计数列或同一对象的重复降为 info。"""
     findings = []
     covered = covered or set()
     seqs = {}
@@ -657,14 +777,27 @@ def check_duplicate_blocks(all_series, min_block=4, covered=None):
             cur = nxt
         if all((loc, len(run)) in covered and i == 0 for loc, i in occ):
             continue
+        stat = {"block": run, "length": len(run), "occurrences": len(occ),
+                "where": [f"{loc}@idx{i}" for loc, i in occ[:6]]}
+        expected = _block_is_expected(occ, len(run), meta)
+        if meta:
+            infos = [meta.get(loc) or {} for loc, _i in occ]
+            stat["columnHeaders"] = [m.get("header", "") for m in infos if m.get("kind") == "col"][:6]
+            stat["labels"] = [m.get("label", "") for m in infos if m.get("kind") == "row"][:6]
+        if expected:
+            stat["expected"] = expected
+            stat["sameEntity"] = expected == "same_entity"
         findings.append({
             "type": "duplicate_data_block",
-            "severity": "high",
+            "severity": "info" if expected else "high",
             "location": "; ".join(sorted({loc for loc, _i in occ})),
-            "stat": {"block": run, "length": len(run), "occurrences": len(occ),
-                      "where": [f"{loc}@idx{i}" for loc, i in occ[:6]]},
-            "explanation": "同一段数值块在多处重复出现。跨样本/跨实验条件出现相同数据块，"
-                           "是数据复制粘贴的强信号，'不小心'难以解释。",
+            "stat": stat,
+            "explanation": ("同一段整数在不同表的计数列（样本数 / Support / n / 参数量）里重复，"
+                            "通常是同一测试集或同一模型，属正常情形，列出备查。" if expected == "count_column" else
+                            "同一方法 / 对象在不同表里出现，数值相同属正常引用（如主表与消融表里的同一行），列出备查。"
+                            if expected == "same_entity" else
+                            "同一段数值块在多处重复出现。跨样本/跨实验条件出现相同数据块，"
+                            "是数据复制粘贴的强信号，'不小心'难以解释。"),
         })
     return findings
 
@@ -674,19 +807,27 @@ def check_duplicate_rows(tables_series, source_label):
     findings = []
     rowmap = defaultdict(list)
     for ti, ts in enumerate(tables_series):
+        labels = ts.get("rowLabels") or []
         for ri, (row, key) in enumerate(zip(ts["rows"], ts["rowKeys"])):
             if len(row) >= 2 and len(set(key)) > 1 and not is_trivial_series(row):
-                rowmap[tuple(key)].append((f"{source_label}#表{ti + 1}行{ri + 1}", len(row)))
+                label = labels[ri] if ri < len(labels) else ""
+                rowmap[tuple(key)].append((f"{source_label}#表{ti + 1}行{ri + 1}", len(row), ti, label))
     for key, occ in rowmap.items():
         if len(occ) >= 2:
             n_values = occ[0][1]
+            labels = [o[3] for o in occ]
+            # v1.7：分属不同的表、行标签指同一对象（主表的 "CAM++" 与消融表的 "CQT + CAM (CAM++)"、两处 "Ours"）→ 正常引用
+            same = (len({o[2] for o in occ}) == len(occ)
+                    and all(same_entity(a, b) for a, b in zip(labels, labels[1:])))
             findings.append({
                 "type": "duplicate_row",
-                "severity": "high" if n_values >= 3 else "medium",
-                "location": "; ".join(loc for loc, _n in occ[:8]),
-                "stat": {"row": list(key), "occurrences": len(occ)},
-                "explanation": f"完全相同的数据行重复出现（{n_values} 个数值全部一致）。"
-                               "不同条件/样本/配置的结果逐位相同，需确认是否同一行被复制。",
+                "severity": "info" if same else "high" if n_values >= 3 else "medium",
+                "location": "; ".join(o[0] for o in occ[:8]),
+                "stat": {"row": list(key), "occurrences": len(occ), "labels": labels[:8], "sameEntity": same},
+                "explanation": ("同一方法 / 对象在不同表里出现，整行数值相同属正常引用（如主表与消融表里的同一行），列出备查。"
+                                if same else
+                                f"完全相同的数据行重复出现（{n_values} 个数值全部一致）。"
+                                "不同条件/样本/配置的结果逐位相同，需确认是否同一行被复制。"),
             })
     return findings
 
@@ -725,41 +866,61 @@ def run_data_forensics(full_text, tables, source_label):
     findings = []
     tables_series = [table_numeric_series(t) for t in tables]
 
-    # 收集"命名"序列：表的每列/每行（SD 列单独成序列）
+    # 收集"命名"序列：表的每列/每行（SD 列单独成序列）；meta 记下表号、表头、行标签，供重复判断用
     all_series = []
+    meta = {}
     for ti, ts in enumerate(tables_series):
+        headers = ts.get("columnHeaders") or []
+        labels = ts.get("rowLabels") or []
         for ci, col in enumerate(ts["columns"]):
             if len(col) >= 3:
-                all_series.append((f"{source_label}#表{ti + 1}列{ci + 1}", col))
+                loc = f"{source_label}#表{ti + 1}列{ci + 1}"
+                all_series.append((loc, col))
+                meta[loc] = {"table": ti, "kind": "col", "header": headers[ci] if ci < len(headers) else "",
+                             "label": "", "values": [c for _v, c in col]}
         for ci, col in sorted(ts["sdColumns"].items()):
             if len(col) >= 3:
                 all_series.append((f"{source_label}#表{ti + 1}列{ci + 1}(SD)", col))
         for ri, row in enumerate(ts["rows"]):
             if len(row) >= 3:
-                all_series.append((f"{source_label}#表{ti + 1}行{ri + 1}", row))
+                loc = f"{source_label}#表{ti + 1}行{ri + 1}"
+                all_series.append((loc, row))
+                meta[loc] = {"table": ti, "kind": "row", "header": "",
+                             "label": labels[ri] if ri < len(labels) else "", "values": [c for _v, c in row]}
     all_series = [(loc, s) for loc, s in all_series if not is_trivial_series(s)]
 
-    # 正文数字（用于全局末位/Benford）：正文已不含表格，去掉 [12] / [3-5] 这类引用编号
+    # 正文数字只做统计（numberCountText），不再参与末位/Benford：章节号、年份、样本量、超参数、
+    # 9x% 的准确率都不是测量值，v1.6 及以前把它们和表格混在一起检验，几乎每篇真实论文都会误报。
     text_numbers = extract_numbers_from_text(
         re.sub(r"\[\d+(?:\s*[-–,，、]\s*\d+)*\]", " ", full_text))
     table_numbers = [pair for ts in tables_series for col in ts["columns"] for pair in col]
     table_numbers += [pair for ts in tables_series for col in ts["sdColumns"].values() for pair in col]
-    all_numbers = text_numbers + table_numbers
 
-    # 全局末位数字 + Benford
-    f = check_terminal_digits(all_numbers, f"{source_label}#全文+表格", min_n=30)
-    if f:
-        findings.append(f)
-    f = check_benford(all_numbers, f"{source_label}#全文+表格")
-    if f:
-        findings.append(f)
-
-    # 逐表/逐列末位（更细粒度）
+    # 逐列末位（n ≥ 30，卡方）与 Benford（n ≥ 50、跨两个数量级以上）
+    digit_tables = set()
     for loc, series in all_series:
+        if meta.get(loc, {}).get("kind") != "col" and "(SD)" not in loc:
+            continue
         if len(series) >= 30:
             f = check_terminal_digits(series, loc, min_n=30)
             if f:
                 findings.append(f)
+                digit_tables.add(loc.rsplit("列", 1)[0])
+        f = check_benford(series, loc)
+        if f:
+            findings.append(f)
+
+    # 整张表：一半以上的数末位相同（“末尾全是 5”）。只用主值，不用 ± 后的 SD 和括号里的百分比；
+    # 该表已有列级末位信号时不再重复报。
+    for ti, ts in enumerate(tables_series):
+        loc = f"{source_label}#表{ti + 1}"
+        if loc in digit_tables:
+            continue
+        # 同一列里重复的值（端口号、设定值、每行都一样的样本量）只算一次
+        pooled = [pair for col in ts["columns"] for pair in {c: (v, c) for v, c in col}.values()]
+        f = check_dominant_terminal_digit(pooled, loc)
+        if f:
+            findings.append(f)
 
     # 等差数列
     for loc, series in all_series:
@@ -781,7 +942,7 @@ def run_data_forensics(full_text, tables, source_label):
         for loc in fd["location"].split("; "):
             covered.add((loc, len([k for k in fd["stat"]["row"] if not k.startswith("±")])))
     findings.extend(dup_rows)
-    findings.extend(check_duplicate_blocks(all_series, covered=covered))
+    findings.extend(check_duplicate_blocks(all_series, covered=covered, meta=meta))
 
     # 为每个 finding 附 id
     for i, fd in enumerate(findings, 1):
@@ -858,6 +1019,7 @@ def run_text_checks(full_text, refinfo, source_label, verify_refs=False, mailto=
     """正文统计量重算、p 值堆积、扭曲短语、参考文献检查（可选联网核对）。"""
     findings = []
     findings += stats_check.check_reported_tests(full_text, source_label, chi_square_pvalue)
+    findings += stats_check.check_tests_without_df(full_text, source_label, chi_square_pvalue)
     caliper = stats_check.check_p_caliper(full_text, source_label)
     if caliper:
         findings.append(caliper)
@@ -956,11 +1118,16 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     extra += table_math_check.check_subgroup_sums(number_text, label)
     ledger = table_math_check.sample_size_ledger(number_text, rich_tables)
     extra += stats_check.check_summary_tables(rich_tables, label, chi_square_pvalue)
+    nodf_table_findings, nodf_table_checked = stats_check.check_table_tests_without_df(rich_tables, label, chi_square_pvalue)
+    extra += nodf_table_findings
     extra += stats_check.check_df_vs_sample(full_text, ledger, label)
     # v1.6：比值类置信区间、显著性星号与相关矩阵、F 检验对应的效应量
     extra += interval_check.check_intervals(number_text, rich_tables, label)
     extra += star_check.check_star_tables(rich_tables, label)
     extra += stats_check.check_effect_sizes(number_text, label)
+    # v1.7：回归表（Wald / t / OR / 95%CI 与 B、SE）与方差分析表（MS、F、P、总计）
+    model_findings, model_checked = model_table_check.check_model_tables(rich_tables, label, chi_square_pvalue)
+    extra += model_findings
     extra += numbering_check.check_numbering(raw, number_text, label)
     ref_body = refinfo.get("bodyText", "") if refinfo.get("kind") == "plain" else raw.get("body", "")
     ref_findings, ref_dossier = reference_audit.audit_references(refinfo.get("entries") or [], ref_body, label, today=today,
@@ -1000,11 +1167,13 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
     result["stats"]["baselinesFetchedOnline"] = bool(fetch_baselines)
     result["severityCounts"] = dict(Counter(fd["severity"] for fd in findings))
     result["stats"]["reportedTests"] = len(stats_check.extract_reported_tests(full_text))
+    result["stats"]["reportedTestsNoDf"] = len(stats_check.extract_tests_without_df(full_text)) + nodf_table_checked
     result["stats"]["referenceCount"] = len(refinfo.get("entries") or [])
     result["stats"]["referencesVerifiedOnline"] = bool(verify_refs)
     result["stats"]["referencesWithSignals"] = ref_dossier["withSignals"]
     result["stats"]["referencesVerifyFirst"] = ref_dossier["verifyFirstCount"]
     result["stats"]["summaryTablesChecked"] = stats_check.count_summary_tables(rich_tables)
+    result["stats"]["modelTablesChecked"] = model_checked
     result["stats"]["reportedMeans"] = len(consistency_check.extract_reported_means(full_text))
     if raw_info:
         result["stats"]["rawDataFiles"] = raw_info
@@ -1499,6 +1668,8 @@ TYPE_LABELS = {
     "reported_t_inconsistent": "表中 t 值与均值/SD 不符",
     "reported_chi2_inconsistent": "表中 χ² 与例数不符",
     "df_exceeds_sample": "自由度超过样本量",
+    "regression_row_inconsistent": "回归表一行内数字对不上",
+    "anova_table_inconsistent": "方差分析表内部对不上",
     "figure_table_ref_missing": "引用了不存在的图表",
     "caption_number_duplicate": "图表编号重复",
     "caption_number_gap": "图表编号不连续",
@@ -1951,7 +2122,10 @@ def cmd_data(args):
           f"检出 {len(result['findings'])} 条信号 -> {args.out}")
     sc = result["severityCounts"]
     print(f"       风险：高 {sc.get('high',0)} / 中 {sc.get('medium',0)} / 低 {sc.get('low',0)}")
-    print(f"       正文统计检验 {result['stats']['reportedTests']} 处已重算 p 值；参考文献 {result['stats']['referenceCount']} 条"
+    nodf = result["stats"].get("reportedTestsNoDf", 0)
+    print(f"       正文统计检验 {result['stats']['reportedTests']} 处已重算 p 值"
+          + (f"，另有 {nodf} 处未写自由度，按上下界核对" if nodf else "")
+          + f"；参考文献 {result['stats']['referenceCount']} 条"
           + ("（已联网核对）" if result['stats']['referencesVerifiedOnline'] else "（未联网核对，可加 --verify-refs）"))
     if refs_dossier.get("entries"):
         print(f"       参考文献离线核查：{refs_dossier.get('withSignals', 0)} 条有信号，建议优先核对 {refs_dossier.get('verifyFirstCount', 0)} 条"

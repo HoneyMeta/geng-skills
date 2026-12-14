@@ -79,21 +79,21 @@ def _segments(profile, min_len):
 
 def split_panels(gray):
     """Boxes (left, top, right, bottom) of panels separated by blank gutters."""
+    from PIL import Image
+
     w, h = gray.size
-    px = gray.load()
-    step = max(1, min(w, h) // 400)
+    # v1.7: row/column darkness with Pillow's C resize instead of a Python loop per pixel (about 15 times faster).
+    mask = gray.point(lambda v: 255 if v < GUTTER_LEVEL else 0).convert("F")
+    limit = 0.02 * 255
 
-    def row_busy(y, x0, x1):
-        dark = sum(1 for x in range(x0, x1, step) if px[x, y] < GUTTER_LEVEL)
-        return dark > 0.02 * ((x1 - x0) / step)
-
-    def col_busy(x, y0, y1):
-        dark = sum(1 for y in range(y0, y1, step) if px[x, y] < GUTTER_LEVEL)
-        return dark > 0.02 * ((y1 - y0) / step)
+    def profile(image, size):
+        small = image.resize(size, Image.BOX)
+        data = small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata()
+        return [1 if value > limit else 0 for value in data]
 
     boxes = []
-    for top, bottom in _segments([1 if row_busy(y, 0, w) else 0 for y in range(h)], MIN_PANEL):
-        for left, right in _segments([1 if col_busy(x, top, bottom) else 0 for x in range(w)], MIN_PANEL):
+    for top, bottom in _segments(profile(mask, (1, h)), MIN_PANEL):
+        for left, right in _segments(profile(mask.crop((0, top, w, bottom)), (w, 1)), MIN_PANEL):
             boxes.append((left, top, right, bottom))
     return boxes[:MAX_PANELS_PER_IMAGE]
 

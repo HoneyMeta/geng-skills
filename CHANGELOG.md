@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.7.0 (2026-12-13)
+
+- Fewer false alarms on honest papers (`geng_check.py`, `refs_check.py`):
+  - numbers in the text no longer enter the terminal-digit and Benford tests (section numbers, years,
+    hyperparameters and 9x % accuracies flagged almost every real paper as "全文+表格"); terminal digits are tested per
+    column (χ², n ≥ 30) and per table with `check_dominant_terminal_digit` (one digit ≥ 50 % of the main values, exact
+    binomial × 10, location `#表N`, `stat.scope = "table"`; SDs after ± and percentages in brackets excluded, repeated
+    values in a column counted once, skipped when a column of that table already fired; digit 0 is info: padding and
+    rounding); Benford per column only (n ≥ 50, span ≥ 2 orders) and in raw-data files;
+  - `table_numeric_series` keeps `rowLabels`, `columnHeaders`, `columnRows`, `rowColumns`; a label cell such as
+    `CAM++ [14]` whose only number is a citation is text, not 14;
+  - cross-table `duplicate_row` is info with `stat.sameEntity = true` when the row labels name the same thing
+    (equal after normalising, one is the bracketed alias of the other, or both are Ours / Proposed / 本文 / 所提);
+    `duplicate_data_block` is info (`stat.expected`) for integer blocks under count headers (样本数, 例数, Support,
+    Samples, #, n, Params, 参数量, Size) or for row blocks of the same entity in different tables; `stat.labels`,
+    `stat.columnHeaders`; same-table duplicates and different labels stay high / medium;
+  - `check_numeric_citations` skips brackets containing 0 and two-number brackets next to 区间 / 范围 / 之间 / ∈ /
+    between / range / within (`[0, 6]`, "范围为[1, 100]").
+- t and χ² without degrees of freedom (`stats_check.py`): `check_tests_without_df` reads `t=3.462，P=0.001`,
+  `t值=…`, `χ2=…，P=…` (comparison wording required in the sentence for t; P followed by a unit is skipped) and checks
+  P against the bounds over every df (t between df = 2 and df = ∞, χ² at least its df = 1 value, with the rounding of
+  the statistic): `reported_p_inconsistent` with `stat.dfUnknown`, `stat.pBounds`; high when significance is claimed
+  and no df allows it, low when one-tailed fits, else medium. `check_table_tests_without_df` does the same for a plain
+  t / χ² column (or row) plus a P column (or row) in tables the two-group recompute cannot read.
+  `stats.reportedTestsNoDf`; `data` prints "另有 M 处未写自由度，按上下界核对".
+- Baseline-characteristics tables: statistic rows `t/χ2值`, `χ2/t`, `t/χ²`, `统计值`, `统计量`, `检验值`; `a/b` count
+  cells (男/女, 有/无) when a + b equals the group n; multi-category variables (a variable row carrying the statistic
+  or the first category carrying it, then 2–6 n(%) rows adding up to both group sizes) recomputed as k×2 Pearson χ²
+  with df = k − 1 (Yates also tried for k = 2), P at df = k − 1; skipped when an expected count is below 1 or more
+  than 20 % are below 5.
+- Regression and ANOVA tables, new module `scripts/model_table_check.py`:
+  - `regression_row_inconsistent`: Wald = (B/SE)², t or z = B/SE, OR / HR / Exp(B) = e^B, 95 % CI = exp(B ± 1.96·SE),
+    P from the Wald (df 1) or t (df between 10 and ∞), interval arithmetic on rounding plus 2 % slack; medium, high on a
+    significance flip or three or more rows in one table; β alone is used only with a Wald or OR column, B preferred
+    over Beta;
+  - `anova_table_inconsistent`: MS = SS/df, F = MS/MS(error) with exactly one error row, P from F(df, df error), total
+    SS and df of one-way tables (not with an intercept row);
+  - `stats.modelTablesChecked`.
+- Images: `split_panels` builds a dark-pixel mask once and takes row / column profiles with Pillow's box resize
+  (108-picture manual: 36 s → 12 s, same near-duplicate pair).
+- User-Agent `geng-skills/1.7`.
+
 ## 1.6.0 (2026-12-12)
 
 - Ratio confidence intervals, new module `scripts/interval_check.py` (text and tables, offline):
