@@ -211,11 +211,26 @@ def _consistent(lo, hi, cmp_, p, p_decimals):
     if cmp_ == "=":
         if p == 0:  # "p = .000" means p < .0005 after rounding
             return lo < 0.0005
-        half = 0.5 * 10 ** -(p_decimals if p_decimals is not None else 6)
-        return hi >= p - half and lo <= p + half
+        unit = 10 ** -(p_decimals if p_decimals is not None else 6)
+        if hi >= p - unit / 2 and lo < p + unit:
+            return True  # rounded (±half a unit) or truncated (0.0027 written as 0.002)
+        # "P = 0.001" / "P = 0.01" as the smallest value the author prints (software showed .000)
+        return p <= 0.01 and abs(p - unit) < unit * 1e-6 and lo < p
     if cmp_ in ("<", "<="):
         return lo < p or (cmp_ == "<=" and lo <= p)
     return hi > p or (cmp_ == ">=" and hi >= p)
+
+
+def small_p_gap(lo, hi, cmp_, p, alpha=0.05):
+    """An exact reported p that misses the recomputed range by little: both far below .01, or within a factor 1.25.
+    Never small when the two fall on different sides of alpha (P = 0.049 for a recomputed 0.052-0.055)."""
+    if cmp_ != "=":
+        return False
+    if (p <= alpha <= lo) or (hi < alpha < p):
+        return False
+    if hi < 0.01:
+        return p < 0.01
+    return lo / 1.25 <= p <= hi * 1.25
 
 
 def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
@@ -227,6 +242,8 @@ def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
         cmp_, p = test["comparison"], test["p"]
         if _consistent(lo, hi, cmp_, p, test["pDecimals"]):
             continue
+        if test["test"] == "z" and abs(test["stat"]) > 30:
+            continue  # "Z = 198.00" is a U / W statistic under the wrong letter, not a z score
         one_tailed_ok = test["test"] in ("t", "z", "r") and _consistent(lo / 2, hi / 2, cmp_, p, test["pDecimals"])
         if cmp_ in ("<", "<="):
             reported_sig = True if p <= alpha else None  # "p < .10" says nothing about the .05 decision
@@ -237,8 +254,11 @@ def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
         # conservative: only a decision error when no rounding of the statistic could explain it
         recomputed_sig = (lo < alpha) if reported_sig else (hi < alpha)
         decision_error = reported_sig is not None and reported_sig != recomputed_sig and not one_tailed_ok
-        severity = "high" if decision_error else ("low" if one_tailed_ok else "medium")
-        if one_tailed_ok:
+        small = not decision_error and not one_tailed_ok and small_p_gap(lo, hi, cmp_, p)
+        severity = "high" if decision_error else ("low" if one_tailed_ok or small else "medium")
+        if small:
+            note = "按报告的统计量与自由度重算的 p 值与报告值略有出入（不影响显著性结论，多为四舍五入或软件差异）。"
+        elif one_tailed_ok:
             note = "按单尾检验可以对上；若文中未说明使用单尾检验，请补充说明或改正。"
         elif decision_error:
             note = "按报告的统计量与自由度重算，显著性结论（α=0.05）与报告的 p 值相反，属于'决策性不一致'。"
@@ -252,7 +272,7 @@ def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
                 "test": test["test"], "statistic": test["stat"], "df1": test["df1"], "df2": test["df2"],
                 "reported": f"p {cmp_} {p:g}", "recomputedP": round(mid, 6),
                 "recomputedRange": [round(lo, 6), round(hi, 6)], "decisionError": decision_error,
-                "oneTailedConsistent": one_tailed_ok,
+                "oneTailedConsistent": one_tailed_ok, "smallGap": small,
             },
             "explanation": note + " 常见原因是统计量、自由度或 p 值的笔误，请对照原始分析输出复核。",
         })
@@ -263,7 +283,8 @@ def check_reported_tests(text, source_label, chi_square_pvalue, alpha=0.05):
 # t / χ² written without degrees of freedom (v1.7): "（t=3.462，P=0.001）", "（χ2=4.865，P=0.027）"
 # ---------------------------------------------------------------------------
 
-_P_UNIT = r"(?!\s*(?:MPa|kPa|Pa|kW|mW|W|N|bar|atm|mmHg|Hz|V|A|J|%))"
+# the number must end here (no backtracking into it), and a unit is a unit only as a whole word in its own case
+_P_UNIT = r"(?![\d.])(?!\s*(?-i:MPa|kPa|Pa|kW|mW|W|N|bar|atm|mmHg|Hz|V|A|J)(?![A-Za-z])|\s*%)"
 NODF_PATTERNS = [
     ("t", re.compile(r"(?<![A-Za-z])t\s*值?\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*" + _P + _P_UNIT)),
     ("chi2", re.compile(r"(?:χ2|chi\s*-?\s*square[d]?|X2)\s*值?\s*=\s*(?P<stat>" + _NUMV + r")\s*[,;]\s*" + _P + _P_UNIT, re.I)),
@@ -445,7 +466,15 @@ MEAN_PM_RE = re.compile(r"^\s*([-+−]?\d+(?:\.\d+)?)\s*(?:±|\+/-|\+-)\s*(\d+(?
 COUNT_PCT_CELL_RE = re.compile(r"^\s*(\d+)\s*[（(]\s*(\d+(?:\.\d+)?)\s*[%％]?\s*[)）]\s*$")
 STAT_CELL_RE = re.compile(r"^\s*([-−]?\d+(?:\.\d+)?)\s*[*†‡a-c]*\s*$")
 P_CELL_RE = re.compile(r"^\s*(?:[Pp]\s*)?(<=|>=|=|<|>|≤|≥|＜|＞|＝)?\s*(0?\.\d+|1(?:\.0+)?|0)\s*[*†‡]*\s*$")
-GROUP_N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*(\d+)")
+GROUP_N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*(\d{1,3}(?:[,，]\d{3})+(?!\d)|\d+)")
+
+
+def _group_n(text):
+    """n in a header such as "对照组 (n = 45)" or "Non-dispute group (n = 11,640)"; None when absent."""
+    m = GROUP_N_RE.search(text or "")
+    return int(re.sub(r"[,，]", "", m.group(1))) if m else None
+
+
 STAT_COL_RE = re.compile(r"^\s*(?:t|χ\s*2|χ²|X2|t\s*/\s*χ\s*2|χ\s*2\s*/\s*t|t\s*/\s*χ²|χ²\s*/\s*t|统计量|统计值|检验值|"
                          r"test\s+statistic|statistic)\s*(?:值)?\s*$", re.I)
 P_COL_RE = re.compile(r"^\s*(?:P|p)\s*(?:值|-?\s*value)?\s*$")
@@ -579,7 +608,7 @@ def _check_pair(kind, cells, ns, stat_text, p_text, where, chi_square_pvalue, al
             p_hi = max(p_t(max(reported - half, 0.0), d) for d in dfs)
             if not _consistent(p_lo, p_hi, cmp_, p, pdec):
                 findings.append({
-                    "type": "reported_p_inconsistent", "severity": "medium", "location": where + " P",
+                    "type": "reported_p_inconsistent", "severity": "low" if small_p_gap(p_lo, p_hi, cmp_, p) else "medium", "location": where + " P",
                     "stat": {"test": "t", "statistic": reported, "df1": df, "reported": f"P {cmp_} {p:g}",
                              "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]},
                     "explanation": "按表中的 t 值和自由度（n1+n2−2，或 Welch 自由度）重算的 P 值与表中 P 不符（已考虑 t 的四舍五入）。",
@@ -602,10 +631,12 @@ def _check_pair(kind, cells, ns, stat_text, p_text, where, chi_square_pvalue, al
         fits = False
         flip = (chi_square_pvalue(reported, 1) < alpha) != (chi_square_pvalue(values["pearson"], 1) < alpha) and \
                (chi_square_pvalue(reported, 1) < alpha) != (chi_square_pvalue(values["yates"], 1) < alpha)
+        near = chi2_small_gap(reported, values.values())
         findings.append({
-            "type": "reported_chi2_inconsistent", "severity": "high" if flip else "medium", "location": where,
+            "type": "reported_chi2_inconsistent", "severity": "high" if flip else "low" if near else "medium", "location": where,
             "stat": {"cells": list(cells), "n": [n1, n2], "table2x2": [[a, b], [c, d]], "reported": token,
-                     "pearson": round(values["pearson"], 3), "yates": round(values["yates"], 3), "significanceFlip": flip},
+                     "pearson": round(values["pearson"], 3), "yates": round(values["yates"], 3), "significanceFlip": flip,
+                     **({"smallGap": True} if near else {})},
             "explanation": ("按表中两组的例数重算 2×2 χ²（Pearson 与连续性校正都试过），与报告的 χ² 值不符。"
                             + ("重算后 α=0.05 的显著性结论与报告相反。" if flip else "")
                             + "请核对例数、n 或统计量；若用的是 Fisher 精确检验或其他校正，请在表注说明。"),
@@ -617,7 +648,7 @@ def _check_pair(kind, cells, ns, stat_text, p_text, where, chi_square_pvalue, al
         p_hi = chi_square_pvalue(max(reported - half, 0.0), 1)
         if not _consistent(p_lo, p_hi, cmp_, p, pdec):
             findings.append({
-                "type": "reported_p_inconsistent", "severity": "medium", "location": where + " P",
+                "type": "reported_p_inconsistent", "severity": "low" if small_p_gap(p_lo, p_hi, cmp_, p) else "medium", "location": where + " P",
                 "stat": {"test": "chi2", "statistic": reported, "df1": 1, "reported": f"P {cmp_} {p:g}",
                          "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]},
                 "explanation": "按表中的 χ² 值（自由度 1）重算的 P 值与表中 P 不符（已考虑 χ² 的四舍五入）。",
@@ -663,6 +694,15 @@ def chi2_rx2(rows):
     return x
 
 
+CHI2_SMALL_GAP = 0.05
+
+
+def chi2_small_gap(reported, candidates):
+    """The reported chi-square is within 5 % of a recomputed one: a software variant (N-1, likelihood ratio)
+    or counts rounded from percentages, not a different result."""
+    return any(v > 0 and abs(v - reported) <= CHI2_SMALL_GAP * v for v in candidates)
+
+
 def _check_block(rows_cells, ns, stat_text, p_text, where, chi_square_pvalue, alpha=0.05):
     """A categorical variable spread over k rows of n(%) (性别 男/女，文化程度 初中/高中/大专): Pearson χ² with df = k−1."""
     stat_m = STAT_CELL_RE.match(stat_text or "")
@@ -686,10 +726,12 @@ def _check_block(rows_cells, ns, stat_text, p_text, where, chi_square_pvalue, al
     if not any(abs(v - reported) <= half + 1e-9 for v in values.values()):
         rep_sig = chi_square_pvalue(reported, df) < alpha
         flip = all(rep_sig != (chi_square_pvalue(v, df) < alpha) for v in values.values())
+        near = chi2_small_gap(reported, values.values())
         findings.append({
-            "type": "reported_chi2_inconsistent", "severity": "high" if flip else "medium", "location": where,
+            "type": "reported_chi2_inconsistent", "severity": "high" if flip else "low" if near else "medium", "location": where,
             "stat": {"categories": k, "counts": [list(c) for c in counts], "n": list(ns), "df": df, "reported": token,
-                     **{key: round(v, 3) for key, v in values.items()}, "significanceFlip": flip},
+                     **{key: round(v, 3) for key, v in values.items()}, "significanceFlip": flip,
+                     **({"smallGap": True} if near else {})},
             "explanation": ("按表中各类别的例数重算 %d×2 χ²（自由度 %d%s），与报告的 χ² 值不符。" % (k, df, "，Pearson 与连续性校正都试过" if k == 2 else "")
                             + ("重算后 α=0.05 的显著性结论与报告相反。" if flip else "")
                             + "请核对各类别例数或统计量；若用的是 Fisher 精确检验、趋势检验或秩和检验，请在表注说明。"),
@@ -701,7 +743,7 @@ def _check_block(rows_cells, ns, stat_text, p_text, where, chi_square_pvalue, al
         p_lo, p_hi = chi_square_pvalue(reported + half, df), chi_square_pvalue(max(reported - half, 0.0), df)
         if not _consistent(p_lo, p_hi, cmp_, p, pdec):
             findings.append({
-                "type": "reported_p_inconsistent", "severity": "medium", "location": where + " P",
+                "type": "reported_p_inconsistent", "severity": "low" if small_p_gap(p_lo, p_hi, cmp_, p) else "medium", "location": where + " P",
                 "stat": {"test": "chi2", "statistic": reported, "df1": df, "reported": f"P {cmp_} {p:g}",
                          "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]},
                 "explanation": "按表中的 χ² 值（自由度 %d = 类别数 − 1）重算的 P 值与表中 P 不符（已考虑 χ² 的四舍五入）。" % df,
@@ -719,7 +761,7 @@ def _columns_layout(t, grid, source_label, chi_square_pvalue):
         return []
     ncols = max(len(r) for r in grid)
     heads = [" ".join(grid[r][c] for r in range(header_rows) if c < len(grid[r]) and grid[r][c]) for c in range(ncols)]
-    group_cols = [(c, int(GROUP_N_RE.search(h).group(1))) for c, h in enumerate(heads)
+    group_cols = [(c, _group_n(h)) for c, h in enumerate(heads)
                   if c > 0 and GROUP_N_RE.search(h) and not re.search(r"合计|总|total|overall|all", h, re.I)]
     stat_cols = [c for c, h in enumerate(heads) if c > 0 and STAT_COL_RE.match(re.sub(r"[（(].*[)）]", "", h))]
     if len(group_cols) != 2 or len(stat_cols) != 1 or any(SKIP_STAT_HEADER_RE.match(h) for h in heads):
@@ -747,8 +789,8 @@ def _columns_layout(t, grid, source_label, chi_square_pvalue):
             r += 1
             continue
         label = row[0] if row else ""
-        if SKIP_TABLE_RE.search(label):
-            r += 1
+        if SKIP_TABLE_RE.search(label) or GROUP_N_RE.search(label):
+            r += 1  # a row with its own n ("Cervical fracture (n = 12)") is a subgroup: the column n does not apply
             continue
         stat_text = (row[sc] or "").strip()
         # v1.7：多类别变量——变量名一行带统计量（两组格为空），或第一个类别行带统计量，下面 k 行是各类别的 n(%)

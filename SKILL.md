@@ -71,6 +71,8 @@ v1.7 起**正文数字不参与**末位/Benford 检验（章节号、年份、�
 重复行、重复数据块会带上行标签和表头（`stat.labels`、`stat.columnHeaders`）：分属不同的表、行标签指同一对象（主表的 `CAM++` 与
 消融表的 `CQT + CAM (CAM++)`、两处 `Ours`/`本文方法`）记为 info（`stat.sameEntity=true`）；整数块且所在列都是样本数 / Support / n / 参数量
 这类计数列的也记为 info（`stat.expected="count_column"`）。同表重复、标签不同的重复仍按 high/medium 报。
+v1.8 起重复片段要有足够的有效数字才报：小整数、类别编码、取整 P 值的重复只计数（`stats.duplicatesSkippedLowInformation`），不列出；
+对称的相关矩阵、自由度为 1 的 SS = MS、"全体"列与最大分组相同等给 info（`stat.expected` 写明原因）。
 参考文献里的年份、卷期、页码不参与末位/Benford 统计。
 
 同一次 `data` 还会做以下文本检查（零依赖、离线）：
@@ -95,10 +97,11 @@ v1.7 起**正文数字不参与**末位/Benford 检验（章节号、年份、�
 
 **表格算术与样本量（v1.5，离线）**——详见 [references/data_red_flags.md](references/data_red_flags.md) 第 17–19 节：
 - `count_percent_mismatch`：`24(51.1)` 这类 n(%) 单元格，按表头/分组的 n（或 `24/47(51.1)` 里写明的分母）算出来的百分比对不上
-  （已容忍四舍五入和截尾），同一张表 ≥3 处对不上为 high。`impliedN` 给出能让这个百分比成立的样本量——
-  若正好是"该组 n 减去缺失值"且表注说明了按有效样本计算，判"可解释"。
+  （已容忍四舍五入和截尾）。`impliedN` 给出能让这个百分比成立的样本量——若正好是"该组 n 减去缺失值"且表注说明了按有效样本计算，
+  判"可解释"。v1.8 起按"有没有更小的分母能解释"定级：没有的 ≥3 处为 high、1–2 处为 medium（`stat.unexplained`），
+  都能解释的为 low（提醒作者写明分母）。按行合计算的百分比和 `42/37 (1.14)` 这类男女比不查。
 - `table_total_mismatch`（medium）：标"合计/总计/Total"的行或列不等于各项之和；构成比（%）列只在合计写 100 时检查；
-  表头写"多选"的不查；有小计行时按小计核对。
+  表头写"多选"的不查；有小计行时按小计核对；方差分析表的 Total 行不在此列（由 `anova_table_inconsistent` 核对）。
 - `table_average_mismatch`（low）：标"平均/均值/Mean"的行或列不等于各项均值（"加权"、描述统计里的 SD/最小值/最大值不查）。
 - `subgroup_sum_mismatch`（medium）：正文"共纳入 120 例……男 70 例、女 52 例"、"分为两组，每组 45 例"这类分组人数加起来不等于总数；
   句子里写了剔除/失访/脱落的不查。
@@ -106,6 +109,7 @@ v1.7 起**正文数字不参与**末位/Benford 检验（章节号、年份、�
   t（Student 与 Welch 都试）或 χ2（Pearson 与 Yates 都试），报告值落在所有合理读法之外才报；
   重算改变显著性结论时为 high，否则 medium。若把"±"后面的数当成标准误（SE）才对得上，会给 info 并写 `fitsIfSE`——
   请核对表注是 SD 还是 SE。表里 P 列与报告统计量对不上时另给 `reported_p_inconsistent`。
+  带 `stat.smallGap=true` 的条目（v1.8，low）多为软件算法或取整差异，且不改变显著性结论，默认判"可解释"。
   v1.7 起还认：统计量行写成 `t/χ2值`、`χ2/t`、`t/χ²`、`统计值`、`检验值`；`18/42` 这类“男/女”“有/无”人数（两数之和恰好等于该组 n 才算，
   `120/80` 这种血压不算）；多类别变量（变量名一行带统计量、下面 2–6 行各类别 n(%)，或第一个类别行带统计量）按 Pearson χ2、
   自由度 k−1 重算（k=2 时也试 Yates），各类别加起来必须等于两组 n，期望频数 <1 或超过 20% 小于 5 时不查（`stat.categories`、`stat.df`）。
@@ -115,7 +119,9 @@ v1.7 起**正文数字不参与**末位/Benford 检验（章节号、年份、�
   每个输入都按四舍五入区间计算并留 2% 余量。显著性结论反转或同表 ≥3 行对不上为 high，否则 medium（`stat.issues` 列出哪几格）。
   只有“β”而没有 Wald/OR 列的表（线性回归的标准化系数）不查；同时有 B 和 Beta 时用 B。稳健标准误、标准化系数会让它对不上——请判“可解释”并建议表注写明。
 - `anova_table_inconsistent`（v1.7）：方差分析表 MS=SS/df、F=MS/MS误差（必须恰好有一个组内/误差/残差行）、P 按 F(df, df误差) 重算，
-  单因素表另核总计的 SS 与 df；有截距行的不核总计，重复测量（多个误差项）不查。`stats.modelTablesChecked` 是读到的回归/方差分析表数。
+  单因素表另核总计的 SS 与 df；有截距行的不核总计，重复测量（多个误差项）不查。
+  v1.8 起还能读响应面表（Design-Expert：Model、Residual、Lack of Fit、Pure Error、Cor Total）、SPSS 两行表头的回归表，以及 Standard error、
+  t value、F-Value、Degrees of Freedom 等表头。`stats.modelTablesChecked` 是读到的回归/方差分析表数。
 - `df_exceeds_sample`（medium）：正文 `t(df)`、`F(df1, df2)` 的自由度超过了全文能找到的最大样本量。
 
 **区间、星号与效应量（v1.6，离线）**——详见 [references/data_red_flags.md](references/data_red_flags.md) 第 20–22 节：
@@ -138,7 +144,7 @@ v1.7 起**正文数字不参与**末位/Benford 检验（章节号、年份、�
 **图表编号与交叉引用（v1.5，离线，排版类）**：`figure_table_ref_missing`（正文"见图 5"但没有图 5）、`caption_number_duplicate`、
 `caption_number_gap`（图 1、2、4）、`caption_never_referenced`、`duplicate_caption_text`、`broken_field_reference`
 （Word 里"错误！未找到引用源"）；LaTeX 另查 `undefined_label_reference`、`duplicate_label`、`float_label_unreferenced`。
-这些最高 medium，在报告里单独成节，**不作为诚信信号**；只提醒作者修正。
+这些最高 medium，在报告里单独成节，**不作为诚信信号**；只提醒作者修正。"附表 3""Supplementary Table 3"自成编号，不当作表 3（v1.8）。
 
 **原始数据文件（可选，先问用户有没有）**：如果用户有论文背后的原始数据（`.xlsx / .csv / .tsv`），一起传进来：
 ```

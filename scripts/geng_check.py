@@ -464,6 +464,16 @@ def load_source(input_path):
 CELL_CITATION_RE = re.compile(r"[\[［]\s*\d{1,4}(?:\s*[-–—~,，、]\s*\d{1,4})*\s*[\]］]")
 
 
+LABEL_INDEX_RE = re.compile(r"^\s*[A-Za-z一-鿿][A-Za-z一-鿿 _\-]{0,24}?\s*[#＃]?\d{1,3}\s*[:：.]?\s*$")
+HEADER_N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*\d")
+
+
+def is_index_label(cell):
+    """"Stage 1"、"Model 2"、"模型 3"、"Q4"：一个词加序号，是标签不是数据；"对照组 (n = 45)" 是表头里的例数。"""
+    cell = cell or ""
+    return bool(LABEL_INDEX_RE.match(cell)) or (bool(HEADER_N_RE.search(cell)) and bool(re.search(r"[A-Za-z一-鿿]{2}", cell)))
+
+
 def is_cited_label(cell):
     """"CAM++ [14]"、"文献方法[3]" 这类带引用编号的方法名：唯一的数字在方括号里，不是数据。"""
     rest = CELL_CITATION_RE.sub("", cell or "")
@@ -483,6 +493,7 @@ def table_numeric_series(table):
     columns = [[] for _ in range(ncols)]
     column_rows = [[] for _ in range(ncols)]
     sd_columns = defaultdict(list)
+    pct_cells = Counter()
     rows = []
     row_keys = []
     row_columns = []
@@ -499,7 +510,7 @@ def table_numeric_series(table):
             cell = r[ci] if ci < len(r) else ""
             if cell.strip():
                 filled += 1
-            parsed = None if is_cited_label(cell) else parse_cell_numbers(cell)
+            parsed = None if is_cited_label(cell) or is_index_label(cell) else parse_cell_numbers(cell)
             if parsed is None:
                 if not label and cell.strip():
                     label = cell.strip()
@@ -513,6 +524,8 @@ def table_numeric_series(table):
             if sd is not None:
                 sd_columns[ci].append(sd)
                 row_key.append("±" + sd[1])
+                if "%" in cell or "％" in cell or ("." not in main[1] and "±" not in cell and "+" not in cell):
+                    pct_cells[ci] += 1  # "24 (51.1%)" / "24 (51.1)": a count with its percentage, not mean (SD)
         if in_header and filled and len(row_vals) * 2 < filled:
             for ci in range(ncols):
                 cell = (r[ci] if ci < len(r) else "").strip()
@@ -525,6 +538,7 @@ def table_numeric_series(table):
         row_columns.append(row_cols)
         row_labels.append(label)
     return {"columns": columns, "sdColumns": dict(sd_columns), "rows": rows, "rowKeys": row_keys,
+            "percentBracketColumns": {ci for ci, k in pct_cells.items() if 2 * k >= len(sd_columns[ci])},
             "rowLabels": row_labels, "columnHeaders": [" ".join(h) for h in header_cells],
             "columnRows": column_rows, "rowColumns": row_columns}
 
@@ -557,8 +571,34 @@ def same_entity(a, b):
 
 
 # 计数类表头：样本数 / Support / n / 参数量 这类整数列在不同表里相同是正常的（同一测试集、同一模型）
-COUNT_HEADER_RE = re.compile(r"样本数|样本量|例数|数量|个数|人数|support|samples?\b|^#|^[nN]$|^[nN]\s*[(（=]|params?\b|参数量|\bsize\b",
+COUNT_HEADER_RE = re.compile(r"样本数|样本量|例数|数量|个数|人数|support|samples?\b|^#|^[nN]$|^[nN]\s*[(（=]|params?\b|参数量|\bsize\b|"
+                             r"^(?:total|合计|总计|frequency|频数)$|^[nN]\s*[(（]\s*%\s*[)）]$",
                              re.I)
+
+
+DUP_MIN_INFO = 6      # a repeated block (4+ consecutive values of a column / row) must carry this much to be reported
+DUP_MIN_INFO_ROW = 4  # a repeated whole row (88.2 / 83.1 twice; 99.23 / 99.23 / 0.55 twice)
+DUP_VALUE_CAP = 3
+DUP_LIST_INFO = 4     # from here to DUP_MIN_INFO a block of 4+ different values is listed as info (24, 59, 19, 12 in two tables)
+DUP_LONG_RUN = 15     # so many equal values in a row (3+ different ones) are reported however simple they are
+SS_HEADER_RE = re.compile(r"^(?:SS|平方和|离均差平方和|(?:type\s+I+\s+)?sum\s+of\s+squares?|adj\.?\s*SS|seq\.?\s*SS)\b", re.I)
+MS_HEADER_RE = re.compile(r"^(?:MS|均方|mean\s+squares?|adj\.?\s*MS)\b", re.I)
+OVERALL_HEADER_RE = re.compile(r"overall|total|\ball\b|合计|总计|总体|全部|全体", re.I)
+
+
+def duplicate_information(values):
+    """How much a repeated run of reported numbers tells us: the significant digits beyond the first of each distinct
+    value (at most 3 per value). 1, 2, 0.001, 20, 60 carry nothing; 88.2 carries 2; 0.530 carries 2; 46.352 carries 3.
+    Category codes, df columns, design levels, small counts and rounded p values repeat by themselves in honest
+    tables; a run has to be specific before its repetition means anything."""
+    total = 0
+    for c in set(v for v in values if not v.startswith("±")):
+        s = re.split(r"[eE]", c.lstrip("+-"))[0]
+        digits = s.replace(".", "").lstrip("0")
+        if "." not in s:
+            digits = digits.rstrip("0")
+        total += min(DUP_VALUE_CAP, max(0, len(digits) - 1))
+    return total
 
 
 def is_trivial_series(series):
@@ -594,6 +634,11 @@ def check_terminal_digits(numbers, location, min_n=30, min_n_exact=12):
     digits = [d for d in digits if d is not None]
     if len(digits) < min_n_exact:
         return None
+    # v1.8：取值太窄的列（0.97–1.00 的信度、1.1–1.9 的标准差）末位数字本来就不均匀：以末位为单位，极差不到 30 个单位的不查
+    used = [(v, c) for (v, c) in numbers if significant_digit_count(c) >= 2 and not is_year_like(v, c)]
+    places = Counter(decimal_places(c) for _v, c in used).most_common(1)[0][0]
+    if (max(v for v, _c in used) - min(v for v, _c in used)) * 10 ** places < 30:
+        return None
     counts = Counter(digits)
     observed = [counts.get(str(d), 0) for d in range(10)]
     dist = {str(d): counts.get(str(d), 0) for d in range(10)}
@@ -615,11 +660,16 @@ def check_terminal_digits(numbers, location, min_n=30, min_n_exact=12):
         severity = "low"
     if severity == "info":
         return None
+    # v1.8：与整表规则一致——末位以 0 为主是补零/取整，只有 0 和 5 是按 0.5 / 5 的刻度取值（量表、浓度梯度），记 info
+    coarse = top_digit == "0" and top_count >= 0.5 * len(digits) or (
+        dist["0"] + dist["5"] >= 0.9 * len(digits) and min(dist["0"], dist["5"]) >= 0.2 * len(digits))
+    if coarse:
+        severity = "info"
     return {
         "type": "terminal_digit_uniformity",
         "severity": severity,
         "location": location,
-        "stat": {"n": len(digits), "method": method,
+        "stat": {"n": len(digits), "method": method, "coarseGrid": coarse,
                   "chi2": round(chi2, 3) if chi2 is not None else None, "dof": dof, "pValue": p,
                   "distribution": dist, "dominantDigit": top_digit,
                   "dominantShare": round(top_count / len(digits), 3)},
@@ -646,7 +696,8 @@ def check_dominant_terminal_digit(numbers, location, min_n=12, share=0.5):
     severity = "high" if p < 1e-6 else "medium" if p < 1e-3 else "low" if p < 0.01 else None
     if severity is None:
         return None
-    zero = top_digit == "0"
+    zero = top_digit == "0" or (counts.get("0", 0) + counts.get("5", 0) >= 0.9 * len(digits)
+                                and min(counts.get("0", 0), counts.get("5", 0)) >= 0.2 * len(digits))
     return {
         "type": "terminal_digit_uniformity",
         "severity": "info" if zero else severity,
@@ -730,6 +781,18 @@ def _block_is_expected(occ, length, meta):
         return None
     infos = [meta[loc] for loc, _i in occ]
     block_vals = infos[0]["values"][occ[0][1]:occ[0][1] + length]
+    same_table = len({m["table"] for m in infos}) == 1
+    kinds = {m["kind"] for m in infos}
+    if same_table and kinds == {"row", "col"}:
+        return "symmetric_matrix"  # a correlation matrix read along a row and down a column
+    if same_table and kinds == {"col"} and len(infos) == 2:
+        heads = [(m["header"] or "").strip() for m in infos]
+        if any(re.search(r"(?:^|\s)[%％]$|percent|百分比|构成比", h, re.I) for h in heads):
+            return "percent_column"  # a count column beside its percentage column when n = 100
+        if (SS_HEADER_RE.search(heads[0]) and MS_HEADER_RE.search(heads[1])) or (MS_HEADER_RE.search(heads[0]) and SS_HEADER_RE.search(heads[1])):
+            return "ss_equals_ms"  # one degree of freedom: the mean square is the sum of squares
+        if any(OVERALL_HEADER_RE.search(h) for h in heads):
+            return "overall_column"  # the whole sample next to its largest subgroup
     if all("." not in c for c in block_vals) and all(
             m["kind"] == "col" and COUNT_HEADER_RE.search(m["header"] or "") for m in infos):
         return "count_column"
@@ -739,7 +802,7 @@ def _block_is_expected(occ, length, meta):
     return None
 
 
-def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None):
+def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None, skipped=None):
     """在所有数值序列里寻找重复的数据块（>=min_block 个数完全相同的子序列）。
 
     重叠的滑动窗口会合并成"最长重复段"，一段重复数据只报一条；
@@ -747,6 +810,7 @@ def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None):
     meta（位置 -> 表号/行列/表头/行标签）可选：计数列或同一对象的重复降为 info。"""
     findings = []
     covered = covered or set()
+    skipped = skipped if skipped is not None else Counter()
     seqs = {}
     for loc, series in all_series:
         cleaned = [c for (_v, c) in series]
@@ -777,9 +841,17 @@ def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None):
             cur = nxt
         if all((loc, len(run)) in covered and i == 0 for loc, i in occ):
             continue
+        information, distinct = duplicate_information(run), len(set(run))
+        # a long run counts however simple its numbers are, except in first columns (row labels: ages, doses, categories)
+        long_run = (len(run) >= DUP_LONG_RUN and distinct >= 3
+                    and not any(((meta or {}).get(loc) or {}).get("column") == 1 for loc, _i in occ))
+        weak = information < DUP_MIN_INFO and not long_run
+        if weak and not (information >= DUP_LIST_INFO and distinct >= 4):
+            skipped["lowInformation"] += 1
+            continue
         stat = {"block": run, "length": len(run), "occurrences": len(occ),
                 "where": [f"{loc}@idx{i}" for loc, i in occ[:6]]}
-        expected = _block_is_expected(occ, len(run), meta)
+        expected = _block_is_expected(occ, len(run), meta) or ("few_digits" if weak else None)
         if meta:
             infos = [meta.get(loc) or {} for loc, _i in occ]
             stat["columnHeaders"] = [m.get("header", "") for m in infos if m.get("kind") == "col"][:6]
@@ -792,7 +864,12 @@ def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None):
             "severity": "info" if expected else "high",
             "location": "; ".join(sorted({loc for loc, _i in occ})),
             "stat": stat,
-            "explanation": ("同一段整数在不同表的计数列（样本数 / Support / n / 参数量）里重复，"
+            "explanation": ("相关矩阵沿行和沿列读到的是同一组数（矩阵对称），属正常情形。" if expected == "symmetric_matrix" else
+                            "方差分析表里自由度为 1 的项，均方等于平方和，两列相同属正常情形。" if expected == "ss_equals_ms" else
+                            "例数列与百分比列数值相同（该组恰好 100 例时百分比就等于例数），属正常情形。" if expected == "percent_column" else
+                            "“全体/合计”列与其中最大的分组数值相同，多为同一批人，列出备查。" if expected == "overall_column" else
+                            "重复的数值位数少（小整数或两位数），多为同一批人的例数或巧合，列出备查。" if expected == "few_digits" else
+                            "同一段整数在不同表的计数列（样本数 / Support / n / 参数量）里重复，"
                             "通常是同一测试集或同一模型，属正常情形，列出备查。" if expected == "count_column" else
                             "同一方法 / 对象在不同表里出现，数值相同属正常引用（如主表与消融表里的同一行），列出备查。"
                             if expected == "same_entity" else
@@ -802,9 +879,11 @@ def check_duplicate_blocks(all_series, min_block=4, covered=None, meta=None):
     return findings
 
 
-def check_duplicate_rows(tables_series, source_label):
-    """跨表/表内完全相同的行。≥3 个数值全同 -> high；恰好 2 个数值全同（如消融表两行一模一样）-> medium。"""
+def check_duplicate_rows(tables_series, source_label, skipped=None):
+    """跨表/表内完全相同的行。≥3 个数值全同 -> high；恰好 2 个数值全同（如消融表两行一模一样）-> medium。
+    v1.8：整行的信息量太少（小计数、类别编码、取整的 P 值）不报，见 duplicate_information。"""
     findings = []
+    skipped = skipped if skipped is not None else Counter()
     rowmap = defaultdict(list)
     for ti, ts in enumerate(tables_series):
         labels = ts.get("rowLabels") or []
@@ -816,6 +895,14 @@ def check_duplicate_rows(tables_series, source_label):
         if len(occ) >= 2:
             n_values = occ[0][1]
             labels = [o[3] for o in occ]
+            main = [k for k in key if not k.startswith("±")]
+            if n_values >= 3:
+                weak = duplicate_information(key) < DUP_MIN_INFO_ROW and len({k for k in main if significant_digit_count(k) >= 2}) < 3
+            else:  # two values: both must be measurements (a count and its percentage repeat whenever the count does)
+                weak = duplicate_information(key) < DUP_MIN_INFO_ROW or any("." not in k for k in main)
+            if weak:
+                skipped["lowInformation"] += 1
+                continue
             # v1.7：分属不同的表、行标签指同一对象（主表的 "CAM++" 与消融表的 "CQT + CAM (CAM++)"、两处 "Ours"）→ 正常引用
             same = (len({o[2] for o in occ}) == len(occ)
                     and all(same_entity(a, b) for a, b in zip(labels, labels[1:])))
@@ -877,10 +964,14 @@ def run_data_forensics(full_text, tables, source_label):
                 loc = f"{source_label}#表{ti + 1}列{ci + 1}"
                 all_series.append((loc, col))
                 meta[loc] = {"table": ti, "kind": "col", "header": headers[ci] if ci < len(headers) else "",
-                             "label": "", "values": [c for _v, c in col]}
+                             "label": "", "values": [c for _v, c in col], "column": ci + 1}
         for ci, col in sorted(ts["sdColumns"].items()):
             if len(col) >= 3:
-                all_series.append((f"{source_label}#表{ti + 1}列{ci + 1}(SD)", col))
+                loc = f"{source_label}#表{ti + 1}列{ci + 1}(SD)"
+                all_series.append((loc, col))
+                meta[loc] = {"table": ti, "kind": "col", "header": headers[ci] if ci < len(headers) else "", "label": "",
+                             "values": [c for _v, c in col], "column": ci + 1,
+                             "percent": ci in ts.get("percentBracketColumns", ())}
         for ri, row in enumerate(ts["rows"]):
             if len(row) >= 3:
                 loc = f"{source_label}#表{ti + 1}行{ri + 1}"
@@ -901,6 +992,8 @@ def run_data_forensics(full_text, tables, source_label):
     for loc, series in all_series:
         if meta.get(loc, {}).get("kind") != "col" and "(SD)" not in loc:
             continue
+        if meta.get(loc, {}).get("percent"):
+            continue  # percentages computed from counts: their last digits follow the denominators, not chance
         if len(series) >= 30:
             f = check_terminal_digits(series, loc, min_n=30)
             if f:
@@ -936,13 +1029,14 @@ def run_data_forensics(full_text, tables, source_label):
                 findings.append(f)
 
     # 重复行 / 重复数据块（已作为整行报过的不再按数据块重复报）
-    dup_rows = check_duplicate_rows(tables_series, source_label)
+    dup_skipped = Counter()
+    dup_rows = check_duplicate_rows(tables_series, source_label, skipped=dup_skipped)
     covered = set()
     for fd in dup_rows:
         for loc in fd["location"].split("; "):
             covered.add((loc, len([k for k in fd["stat"]["row"] if not k.startswith("±")])))
     findings.extend(dup_rows)
-    findings.extend(check_duplicate_blocks(all_series, covered=covered, meta=meta))
+    findings.extend(check_duplicate_blocks(all_series, covered=covered, meta=meta, skipped=dup_skipped))
 
     # 为每个 finding 附 id
     for i, fd in enumerate(findings, 1):
@@ -959,6 +1053,7 @@ def run_data_forensics(full_text, tables, source_label):
             "numberCountText": len(text_numbers),
             "numberCountTables": len(table_numbers),
             "seriesAnalyzed": len(all_series),
+            "duplicatesSkippedLowInformation": dup_skipped["lowInformation"],
         },
         "severityCounts": dict(summary),
         "findings": findings,
@@ -2122,6 +2217,9 @@ def cmd_data(args):
           f"检出 {len(result['findings'])} 条信号 -> {args.out}")
     sc = result["severityCounts"]
     print(f"       风险：高 {sc.get('high',0)} / 中 {sc.get('medium',0)} / 低 {sc.get('low',0)}")
+    low_info = result["stats"].get("duplicatesSkippedLowInformation", 0)
+    if low_info:
+        print(f"       另有 {low_info} 处低信息量的重复（小整数、类别编码、取整的 P 值）未列出")
     nodf = result["stats"].get("reportedTestsNoDf", 0)
     print(f"       正文统计检验 {result['stats']['reportedTests']} 处已重算 p 值"
           + (f"，另有 {nodf} 处未写自由度，按上下界核对" if nodf else "")

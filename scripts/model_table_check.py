@@ -19,20 +19,34 @@ CI_RE = re.compile(r"^\s*[(（\[]?\s*([-−]?\d+(?:\.\d+)?)\s*(?:~|～|-|–|—
 
 B_HEAD_RE = re.compile(r"^(?:B|b|回归系数|系数|coef(?:ficient)?s?|estimate|估计值|偏回归系数)$", re.I)
 BETA_HEAD_RE = re.compile(r"^(?:β|beta|标准化(?:回归)?系数|标准化β|standardi[sz]ed\s*(?:β|beta|coefficient))$", re.I)
-SE_HEAD_RE = re.compile(r"^(?:SE|S\.E\.?|s\.e\.?|std\.?\s*err(?:or)?|标准误|SE值|sx̄?)$", re.I)
+SE_HEAD_RE = re.compile(r"^(?:SE|S\.E\.?|s\.e\.?|std\.?\s*err(?:or)?|standard\s+error|标准误|SE值|sx̄?)$", re.I)
 WALD_HEAD_RE = re.compile(r"^(?:wald(?:\s*(?:χ\s*2|χ²|chi-?square))?|wald\s*值|wald\s*χ2值)$", re.I)
-T_HEAD_RE = re.compile(r"^t\s*值?$")
+T_HEAD_RE = re.compile(r"^t(?:\s*值|\s*[-‐]?\s*(?:values?|ratio|statistics?|stat\.?))?$", re.I)
 Z_HEAD_RE = re.compile(r"^[zZ]\s*值?$")
 OR_HEAD_RE = re.compile(r"^(?:OR|HR|RR|exp\s*\(\s*(?:B|β)\s*\)|e\s*\^?\s*(?:B|β))(?:\s*值)?$", re.I)
 CI_HEAD_RE = re.compile(r"95\s*%\s*CI|95\s*%\s*置信区间|95\s*%\s*可信区间|置信区间|confidence\s+interval", re.I)
-P_HEAD_RE = re.compile(r"^(?:P|p)\s*(?:值|-?\s*value)?$|^sig\.?$|^显著性$|^Pr\s*\(", re.I)
+P_HEAD_RE = re.compile(r"^(?:P|p)\s*(?:值|[-‐]?\s*value)?$|^sig\.?$|^显著性$|^Pr\s*\(|^(?:Prob|Pr)\s*>\s*\|?\s*[tFzp]\s*\|?$|^Wald\s+p[-‐]?\s*value$", re.I)
 
 SS_HEAD_RE = re.compile(r"^(?:SS|平方和|离均差平方和|sum\s+of\s+squares|type\s+III\s+(?:SS|sum\s+of\s+squares)|III\s*[类型]平方和)$", re.I)
-DF_HEAD_RE = re.compile(r"^(?:df|自由度|ν|v)$", re.I)
+DF_HEAD_RE = re.compile(r"^(?:df\.?|d\.f\.?|degrees?\s+of\s+freedom|num(?:erator)?\s*df|自由度|ν|v)$", re.I)
 MS_HEAD_RE = re.compile(r"^(?:MS|均方|mean\s+squares?)$", re.I)
-F_HEAD_RE = re.compile(r"^F\s*值?$")
+F_HEAD_RE = re.compile(r"^F(?:\s*值|\s*[-‐]?\s*(?:values?|ratio|tests?|statistics?))?$", re.I)
 ERROR_ROW_RE = re.compile(r"组内|误差|残差|error|within|residual", re.I)
-TOTAL_ROW_RE = re.compile(r"^(?:总计|总变异|合计|总|total|corrected\s+total|校正的总计)$", re.I)
+TOTAL_ROW_RE = re.compile(r"^(?:总计|总变异|合计|总和|总|total|cor(?:rected)?\.?\s+total|校正的总计|总离差)$", re.I)
+MODEL_ROW_RE = re.compile(r"^(?:model|regression|模型|回归)$", re.I)
+LACK_OF_FIT_RE = re.compile(r"lack[\s\-‐]*of[\s\-‐]*fit|失拟", re.I)
+PURE_ERROR_RE = re.compile(r"pure\s+error|纯误差|净误差", re.I)
+
+
+def _head_row(grid):
+    """Header texts per column. SPSS prints two header rows ("Unstandardized Coefficients" over "B", "Std. Error"):
+    when the second row holds no number, its cell names the column and the first row is only the group title."""
+    head = list(grid[0])
+    if len(grid) > 2 and not any(_num(c) for c in grid[1]) and any((c or "").strip() for c in grid[1][1:]):
+        second = grid[1]
+        head = [(second[c] if c < len(second) and (second[c] or "").strip() else head[c]) for c in range(len(head))]
+        return head, 2
+    return head, 1
 INTERCEPT_RE = re.compile(r"截距|常数|intercept|constant", re.I)
 
 
@@ -98,12 +112,15 @@ def _regression_columns(head):
 
 
 def _check_regression(t, grid, source_label, chi_square_pvalue, alpha=0.05):
-    head = grid[0]
+    head, first = _head_row(grid)
     cols = _regression_columns(head)
+    if not cols and first == 2:  # the second row was a section title, not a header
+        head, first = list(grid[0]), 1
+        cols = _regression_columns(head)
     if not cols:
         return [], False
     bad_rows = []
-    for r in range(1, len(grid)):
+    for r in range(first, len(grid)):
         row = grid[r]
         get = lambda key: _num(row[cols[key]]) if key in cols and cols[key] < len(row) else None  # noqa: E731
         b, se = get("b"), get("se")
@@ -143,7 +160,7 @@ def _check_regression(t, grid, source_label, chi_square_pvalue, alpha=0.05):
                 p_lo, p_hi = stats_check.p_z(z_hi), stats_check.p_t(z_lo, 10)
             else:
                 p_lo, p_hi = chi_square_pvalue(z_hi ** 2, 1), chi_square_pvalue(z_lo ** 2, 1)
-            if not stats_check._consistent(p_lo, p_hi, cmp_, p, pdec):
+            if not stats_check._consistent(p_lo, p_hi, cmp_, p, pdec) and not stats_check.small_p_gap(p_lo, p_hi, cmp_, p):
                 issues.append({"cell": "P", "reported": f"P {cmp_} {p:g}", "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]})
                 claimed_sig = cmp_ in ("<", "<=", "=") and p <= alpha
                 flip = (claimed_sig and p_lo >= alpha) or (cmp_ in ("=", ">", ">=") and p > alpha and p_hi < alpha)
@@ -168,20 +185,33 @@ def _check_regression(t, grid, source_label, chi_square_pvalue, alpha=0.05):
     return findings, True
 
 
-def _check_anova(t, grid, source_label, alpha=0.05):
-    head = grid[0]
+def _anova_columns(head):
     cols = {}
     for key, pat in (("ss", SS_HEAD_RE), ("df", DF_HEAD_RE), ("ms", MS_HEAD_RE), ("f", F_HEAD_RE), ("p", P_HEAD_RE)):
         found = _find(head, pat)
-        if len(found) != 1:
-            if key in ("df", "f"):
-                return [], False
-            continue
-        cols[key] = found[0]
-    if "ss" not in cols and "ms" not in cols:
+        if len(found) == 1:
+            cols[key] = found[0]
+    if "df" not in cols or "f" not in cols or ("ss" not in cols and "ms" not in cols):
+        return None
+    return cols
+
+
+def _check_anova(t, grid, source_label, alpha=0.05):
+    head, first = _head_row(grid)
+    cols = _anova_columns(head)
+    if not cols and first == 2:
+        cols = _anova_columns(grid[0])
+    if not cols:
         return [], False
     rows = [(r, grid[r]) for r in range(1, len(grid)) if grid[r]]
     errors = [(r, row) for r, row in rows if ERROR_ROW_RE.search(row[0] or "")]
+    # response-surface tables (Design-Expert): Model, its terms, Residual, Lack of Fit, Pure Error, Cor Total.
+    # Every term is tested against the Residual; Lack of Fit against Pure Error; Total = Model + Residual.
+    lof = [(r, row) for r, row in rows if LACK_OF_FIT_RE.search(row[0] or "")]
+    pure = [(r, row) for r, row in errors if PURE_ERROR_RE.search(row[0] or "")]
+    rsm = len(pure) == 1 and len(errors) == 2
+    if rsm:
+        errors = [e for e in errors if e[0] != pure[0][0]]
     if len(errors) != 1:
         return [], False  # repeated-measures tables have several error terms
     er, erow = errors[0]
@@ -202,6 +232,8 @@ def _check_anova(t, grid, source_label, alpha=0.05):
     for r, row in rows:
         if r == er or TOTAL_ROW_RE.match((row[0] or "").strip()) or INTERCEPT_RE.search(row[0] or ""):
             continue
+        if PURE_ERROR_RE.search(row[0] or "") or LACK_OF_FIT_RE.search(row[0] or ""):
+            continue
         df, ss, ms, f = get(row, "df"), get(row, "ss"), get(row, "ms"), get(row, "f")
         if df is None or df[0] <= 0:
             continue
@@ -221,12 +253,15 @@ def _check_anova(t, grid, source_label, alpha=0.05):
                 fv, fh = f
                 p_lo = stats_check.p_f(fv + fh, df[0], df_err[0])
                 p_hi = stats_check.p_f(max(fv - fh, 0.0), df[0], df_err[0])
-                if not stats_check._consistent(p_lo, p_hi, cmp_, p, pdec):
+                if not stats_check._consistent(p_lo, p_hi, cmp_, p, pdec) and not stats_check.small_p_gap(p_lo, p_hi, cmp_, p):
                     issues.append({"row": label, "cell": "P", "reported": f"P {cmp_} {p:g}",
                                    "recomputedRange": [round(p_lo, 6), round(p_hi, 6)]})
                     claimed_sig = cmp_ in ("<", "<=", "=") and p <= alpha
                     flip = flip or (claimed_sig and p_lo >= alpha)
     totals = [(r, row) for r, row in rows if TOTAL_ROW_RE.match((row[0] or "").strip())]
+    models = [e for e in effects if MODEL_ROW_RE.match((e[1][0] or "").strip())]
+    if len(models) == 1 and len(effects) > 1:
+        effects = models  # Total = Model + Residual; the other rows are the terms inside the model
     if len(effects) == 1 and len(totals) == 1 and not any(INTERCEPT_RE.search(row[0] or "") for _r, row in rows):
         _r, trow = totals[0]
         (_er, _row, df_b, ss_b) = effects[0]

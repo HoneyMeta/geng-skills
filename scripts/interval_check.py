@@ -22,7 +22,7 @@ Leads for the author to re-check, not proof of misconduct: most mismatches are t
 import math
 import re
 
-from stats_check import _consistent, _texts, _tlabel
+from stats_check import _consistent, _texts, _tlabel, small_p_gap
 
 MEASURE = r"(?:a?OR|a?HR|a?RR|IRR|PR|SHR|sHR|Exp\s*\(\s*B\s*\)|比值比|优势比|比数比|风险比|危险比|相对危险度|相对风险|发病率比)"
 NUM = r"\d+(?:\.\d+)?"
@@ -144,7 +144,8 @@ def check_interval(measure, est_tok, lo_tok, hi_tok, level, p_info, where, conte
         else:
             reported_sig = False if p >= alpha else None
         decision = (excludes_one and reported_sig is False) or (includes_one and reported_sig is True)
-        consistent = _consistent(p_lo / P_SLACK, min(1.0, p_hi * P_SLACK), cmp_, p, pdec)
+        consistent = (_consistent(p_lo / P_SLACK, min(1.0, p_hi * P_SLACK), cmp_, p, pdec)
+                      or small_p_gap(p_lo / P_SLACK, min(1.0, p_hi * P_SLACK), cmp_, p))
         if decision or not consistent:
             stat.update({"reported": f"P {cmp_} {p:g}", "recomputedP": round(mid, 4),
                          "recomputedRange": [round(p_lo, 4), round(p_hi, 4)], "decisionError": decision})
@@ -194,7 +195,14 @@ def check_text_intervals(text, source_label):
 CELL_EST_CI_RE = re.compile(r"^\s*(?P<est>" + NUM + r")\s*[*†‡a-c]*\s*[(\[]\s*(?P<lo>" + NUM + r")\s*" + RANGE_SEP + r"\s*(?P<hi>" + NUM + r")\s*[)\]]\s*[*†‡]*\s*$")
 CELL_CI_RE = re.compile(r"^\s*[(\[]?\s*(?P<lo>" + NUM + r")\s*" + RANGE_SEP + r"\s*(?P<hi>" + NUM + r")\s*[)\]]?\s*$")
 CELL_NUM_RE = re.compile(r"^\s*(?P<est>" + NUM + r")\s*[*†‡a-c]*\s*$")
-HEAD_MEASURE_RE = re.compile(r"(?<![A-Za-z])" + MEASURE, re.I)
+HEAD_MEASURE_RE = re.compile(r"(?<![A-Za-z])" + MEASURE + r"(?![A-Za-z])", re.I)
+# in running text (caption, notes) the abbreviation must be a word of its own, in capitals: "or", "present", "hrs" are not measures
+CONTEXT_MEASURE_RE = re.compile(r"(?<![A-Za-z])(?:a?OR|a?HR|a?RR|IRR|PR|SHR|sHR)(?![A-Za-z])|[Oo]dds\s+ratio|[Hh]azard\s+ratio|"
+                                r"[Rr]isk\s+ratio|[Rr]elative\s+risk|Exp\s*\(\s*B\s*\)|比值比|优势比|比数比|风险比|危险比|相对危险度|相对风险|发病率比")
+# a column that names its own quantity is not a ratio just because the caption mentions one
+OTHER_MEASURE_HEAD_RE = re.compile(r"Cram[ée]r|\bNRI\b|\bIDI\b|\bAUC\b|C-?index|\bICC\b|kappa|κ|\bSMD\b|\bMD\b|difference|"
+                                   r"\bmean\b|median|\bβ\b|\bbeta\b|coefficient|correlation|\br\b|R\s*2|R²|η|prevalence|incidence|"
+                                   r"sensitivity|specificity|accuracy|%|率|差值|均值|系数", re.I)
 HEAD_CI_RE = re.compile(r"(?:(?P<level>9[059](?:\.\d)?)\s*%)?\s*(?:CI|C\.I\.|置信区间)", re.I)
 HEAD_P_RE = re.compile(r"^\s*[Pp]\s*(?:值|-?\s*value)?\s*$")
 HEAD_SKIP_RE = re.compile(r"可信区间|credible|CrI|trend|趋势|interaction|交互|adjusted\s*p|校正\s*P", re.I)
@@ -226,14 +234,14 @@ def check_table_intervals(rich_tables, source_label):
         if not header_rows or header_rows >= len(grid):
             continue
         heads = [" ".join(grid[r][c] for r in range(header_rows) if c < len(grid[r]) and grid[r][c]) for c in range(ncols)]
-        if not any(HEAD_MEASURE_RE.search(h) for h in heads) and not HEAD_MEASURE_RE.search(context):
+        if not any(HEAD_MEASURE_RE.search(h) for h in heads) and not CONTEXT_MEASURE_RE.search(context):
             continue
         p_cols = [c for c, h in enumerate(heads) if HEAD_P_RE.match(h)]
         pairs = []  # (estimate column, ci column or None, level, measure)
         for c, h in enumerate(heads):
             if c == 0 or HEAD_SKIP_RE.search(h):
                 continue
-            measure = HEAD_MEASURE_RE.search(h) or HEAD_MEASURE_RE.search(context)
+            measure = HEAD_MEASURE_RE.search(h) or (None if OTHER_MEASURE_HEAD_RE.search(h) else CONTEXT_MEASURE_RE.search(context))
             level_m = HEAD_CI_RE.search(h)
             level = float(level_m.group("level")) if level_m and level_m.group("level") else 95.0
             if measure and HEAD_CI_RE.search(h):

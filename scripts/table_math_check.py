@@ -14,7 +14,11 @@ unknown n, mean ± SD cells, ranges) the check is skipped: missed detections, no
 import re
 
 COUNT_PCT_RE = re.compile(r"^\s*(\d+)\s*(?:/\s*(\d+)\s*)?[（(]\s*(\d+(?:\.\d+)?)\s*[%％]?\s*[)）]\s*$")
-N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*(\d+)")
+N_RE = re.compile(r"(?<![A-Za-z])[nN]\s*[=＝]\s*(\d{1,3}(?:[,，]\d{3})+(?!\d)|\d+)")
+
+
+def _n_of(m):
+    return int(re.sub(r"[,，]", "", m.group(1)))
 PLAIN_RE = re.compile(r"^\s*([-+−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*[%％]?\s*$")
 MEAN_SD_RE = re.compile(r"±|\+/-|^\s*[-+]?\d+(?:\.\d+)?\s*[（(]\s*\d+(?:\.\d+)?\s*[)）]\s*$")
 RANGE_RE = re.compile(r"\d\s*[-–~～至]\s*\d")
@@ -27,6 +31,8 @@ PCT_CONTEXT_RE = re.compile(r"[%％]|例\s*[（(]|构成|百分比|比例|率")
 STAT_HEADER_RE = re.compile(r"^\s*(?:P|p)(?:\s*值|\s*-?\s*value)?\s*$|^\s*(?:t|F|Z|z|χ\s*2|χ²|X2|OR|HR|RR|β|r)\s*(?:值|/.*)?\s*$|"
                             r"95\s*%|CI|置信|均值|均数|mean|SD|标准差|中位|median|统计量|检验", re.I)
 MULTI_SELECT_RE = re.compile(r"多选|可多选|多项选择|不定项|multiple[\s-]+(?:choice|responses?|selections?|answers?)|multi-?select|check\s+all|select\s+all", re.I)
+ANOVA_HEADER_RE = re.compile(r"^(?:SS|MS|df|d\.f\.|平方和|均方|自由度|sum\s+of\s+squares?|mean\s+squares?|degrees?\s+of\s+freedom|"
+                             r"F\s*(?:值|-?\s*value)?)\.?$", re.I)
 NO_SUM_HEADER_RE = re.compile(r"率|比|[%％]|rate|ratio|proportion|percent", re.I)
 
 
@@ -101,7 +107,7 @@ def check_count_percent(t, source_label):
     for c in range(ncols):
         m = N_RE.search(_col_header(grid, h, c))
         if m:
-            col_n[c] = int(m.group(1))
+            col_n[c] = _n_of(m)
     for r in range(h, len(grid)):
         row = grid[r]
         if row and re.match(r"^\s*(?:n|N|例数|样本量|人数|样本数)\s*$", row[0]):
@@ -116,10 +122,28 @@ def check_count_percent(t, source_label):
     for r in range(h, len(grid)):
         row = grid[r]
         label = row[0] if row else ""
+        # row percentages: every n(%) cell of the row fits the row total (the sum of the counts, or the largest
+        # count when one of the cells is the total itself)
+        row_cells = [COUNT_PCT_RE.match(cell or "") for cell in row[1:]]
+        row_cells = [m for m in row_cells if m and not m.group(2) and int(m.group(1)) > 0]
+        row_percent = False
+        if len(row_cells) >= 2:
+            counts = [int(m.group(1)) for m in row_cells]
+            for row_total in (sum(counts), max(counts)):
+                if all(_fits(int(m.group(1)), row_total, float(m.group(3)),
+                             len(m.group(3).split(".", 1)[1]) if "." in m.group(3) else 0) for m in row_cells):
+                    row_percent = True
         for c in range(1, len(row)):
             m = COUNT_PCT_RE.match(row[c] or "")
             if not m:
                 continue
+            if row_percent and not m.group(2):
+                continue
+            if m.group(2) and "%" not in row[c] and "％" not in row[c] and int(m.group(2)) > 0:
+                ratio = int(m.group(1)) / int(m.group(2))
+                rdec = len(m.group(3).split(".", 1)[1]) if "." in m.group(3) else 0
+                if abs(ratio - float(m.group(3))) <= 10 ** -rdec:
+                    continue  # "42/37 (1.14)": male/female with their ratio, not a count out of a denominator
             explicit = "%" in row[c] or "％" in row[c] or m.group(2)
             if not explicit and not PCT_CONTEXT_RE.search(label + " " + _col_header(grid, h, c) + " " + caption):
                 continue  # "45 (12)" may be mean (SD)
@@ -142,16 +166,36 @@ def check_count_percent(t, source_label):
             implied = [n for n in range(max(1, count), max(count + 1, int(anchor * 3) + 2)) if _fits(count, n, pct, decimals)]
             implied.sort(key=lambda n: abs(n - anchor))
             bad.append({"row": r + 1, "col": c + 1, "label": label[:40], "cell": row[c], "denominators": candidates,
-                        "recomputed": round(count / anchor * 100, decimals + 1), "impliedN": implied[:5]})
+                        "explicitDenominator": bool(den),
+                        "recomputed": round(count / anchor * 100, decimals + 1), "impliedN": implied[:5],
+                        "_fits": {n for n in implied if n <= anchor}, "_grain": 10 ** -decimals / (100 * count)})
     if not bad:
         return []
+    # A smaller denominator (valid cases after missing values, a subgroup) explains a cell when it is at least 90% of
+    # the column n, when it also fits another mismatched cell of the same row or column, or when it can hardly fit by chance:
+    # near N the possible percentages 100*count/N lie 100*count/N^2 apart, so a wrong percentage printed to one unit
+    # hits one of them with probability unit*N^2/(100*count). 2 (33.33) for N = 6: 0.2%; 60 (15.2) for N = 395: 100%.
+    # Only unexplained cells count towards medium / high.
+    def explained(b):
+        if b["explicitDenominator"] or not b["_fits"]:
+            return False
+        return (max(b["_fits"]) >= 0.9 * b["denominators"][0] or min(b["_fits"]) ** 2 * b["_grain"] <= 0.1
+                or any(b["_fits"] & other["_fits"] for other in bad if other is not b
+                       and (other["col"] == b["col"] or other["row"] == b["row"])))
+
+    hard = [b for b in bad if not explained(b)]
+    for b in bad:
+        del b["_fits"], b["_grain"]
     return [{
         "type": "count_percent_mismatch",
-        "severity": "high" if len(bad) >= 3 else "medium",
+        "severity": "high" if len(hard) >= 3 else "medium" if hard else "low",
         "location": _table_label(source_label, t),
-        "stat": {"cells": bad[:20], "mismatched": len(bad), "checked": checked},
-        "explanation": "表中“例数(百分比)”用该列的 n（或表头/合计的样本量）算不出报告的百分比（已考虑四舍五入和截尾）。"
-                       "多为抄写或计算错误，也可能分母不是该组 n（如有缺失值）；请核对原始数据并在表注说明分母。",
+        "stat": {"cells": bad[:20], "mismatched": len(bad), "checked": checked, "unexplained": len(hard),
+                 "smallerDenominatorFits": len(bad) - len(hard)},
+        "explanation": ("表中“例数(百分比)”用该列的 n（或表头/合计的样本量）算不出报告的百分比（已考虑四舍五入和截尾）。"
+                        + ("但每一处都能用一个更小的分母算出来（impliedN）：多半是按有效样本（去掉缺失值）或亚组人数计算的，"
+                           "请在表注写明分母；如果这些变量没有缺失值，就是抄写错误。" if not hard else
+                           "多为抄写或计算错误，也可能分母不是该组 n（如有缺失值）；请核对原始数据并在表注说明分母。")),
     }]
 
 
@@ -179,6 +223,8 @@ def check_totals(t, source_label):
     header_all = (t.get("caption") or "") + " " + " ".join(_col_header(grid, h, c) for c in range(ncols))
     if MULTI_SELECT_RE.search(header_all + " " + (t.get("notes") or "") + " " + " ".join(row[0] for row in grid if row)):
         return []  # multiple-choice items: the total is the number of respondents, the counts add up to more
+    if sum(1 for c in range(ncols) if ANOVA_HEADER_RE.match(_col_header(grid, h, c).strip())) >= 2:
+        return []  # ANOVA table: Model + its terms + Residual + Lack of fit / Pure error are nested; model_table_check reads it
     bad = []
     # total rows
     block_start = h
@@ -220,7 +266,9 @@ def check_totals(t, source_label):
                 ok, s = _sum_check(values, total, total_d, pct_column)
                 sums.append(s)
                 ok_any = ok_any or ok
-            if usable and not ok_any:
+            nested = any(s and abs(s - k * total) <= 1e-6 * max(1.0, abs(s)) for s in sums for k in (2, 3)) and total != 0
+            coefficients = total_d > 0 and abs(total) <= 1 and all(s and s > 1 for s in sums) and "%" not in grid[r][c]
+            if usable and not ok_any and not nested and not coefficients:  # exactly 2× / 3× the total: the rows above include their own subtotals
                 bad.append({"direction": "row", "row": r + 1, "col": c + 1, "column": header[:40], "reported": grid[r][c], "sum": sums[0]})
         block_start = r + 1
     # total columns
@@ -458,6 +506,6 @@ def sample_size_ledger(text, rich_tables=(), limit=80):
             header = _col_header(grid, h, c)
             m = N_RE.search(header)
             if m:
-                ledger.append({"n": int(m.group(1)), "role": "group", "section": t.get("name") or "表%d" % (t.get("index", 0) + 1),
+                ledger.append({"n": _n_of(m), "role": "group", "section": t.get("name") or "表%d" % (t.get("index", 0) + 1),
                                "sentence": header[:80]})
     return ledger[:limit]

@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.8.0 (2026-12-15)
+
+Fewer false alarms on papers with real clinical and experimental tables. Measured on 88 published open-access papers
+(converted to Word): documents with a high signal 49 → 11, with a high or medium one 72 → 48; regression and ANOVA tables
+read 33 → 45. On the 48 Word documents of 1.7: high 5 → 2, high or medium 7 → 4. In the 22 regression documents,
+planted problems included, no high or medium finding is lost.
+
+- Duplicates (`geng_check.py`): a repeated run has to be informative. `duplicate_information` adds up the significant digits beyond
+  the first (at most 3) of every distinct value.
+  - blocks: reported from 6 on, or when 15 or more values with 3 or more distinct ones repeat (not row labels in a first
+    column); 4–5 with four or more distinct values → info, `stat.expected = "few_digits"`; the rest is counted in
+    `stats.duplicatesSkippedLowInformation`, and `data` prints the number;
+  - rows: reported from 4 on, or with three distinct values of two or more significant digits; a two-value row with an
+    integer (count and percentage) is not;
+  - new info reasons in `stat.expected`: `symmetric_matrix`, `ss_equals_ms`, `percent_column`, `overall_column`;
+  - cells such as "Stage 1", "Model 2", "Group A (n = 63)" are labels, not numbers.
+- Terminal digits: columns spanning fewer than 30 units of the last digit and percentages derived from counts are not
+  tested; columns on a 0 or 0/5 grid are info (`stat.coarseGrid`). All fives are still high.
+- Reported statistics (`stats_check.py`, `interval_check.py`):
+  - `n = 11,640` is 11640 (it was 11); a row with its own n in the label is not recomputed with the column n;
+  - a truncated P (0.0468 as 0.04) and the smallest printed P ("P = 0.001" for .000) are consistent; an exact P that is
+    off by less than a factor 1.25, or below .01 like the recomputed one, is low with `stat.smallGap` — never when the
+    two lie on different sides of .05;
+  - χ² within 5 % of a recomputed value and no significance flip → low with `stat.smallGap`;
+  - "p < 0.01 and …" is no longer cut to "p < 0.0"; |z| > 30 is skipped (a U or W statistic);
+  - OR / HR / RR in a header must be words of their own, and a caption no longer turns an "Estimate" or Cramér's V column
+    into a ratio.
+- n (%) and totals (`table_math_check.py`):
+  - `count_percent_mismatch` is graded by cells that no smaller denominator explains: 3 or more high, 1–2 medium, none low. A smaller
+    denominator explains a cell when it is at least 90 % of the column n, when it also fits another mismatched cell of the
+    row or column, or when it would fit by chance in at most 10 % of cases; a stated denominator (`24/47 (51.1)`) is
+    final. `stat.unexplained`, `stat.smallerDenominatorFits`, `explicitDenominator` per cell;
+  - row percentages and ratios (`42/37 (1.14)`) are skipped;
+  - totals of ANOVA tables, nested subtotals and decimal "totals" up to 1 (overall reliability) are skipped.
+- Regression and ANOVA tables (`model_table_check.py`): headers such as Standard error, t value, F-Value, Degrees of
+  Freedom, Prob > |t|; SPSS two-row headers; response-surface ANOVA (Model, Residual, Lack of Fit, Pure Error, Cor Total).
+- Numbering: "Supplementary Table 3", "Extended Data Fig. 7" and 附表 3 are not Table 3; "Table 1, 76.7% of …" does
+  not refer to a table 76.7.
+- User-Agent `geng-skills/1.8`.
+
 ## 1.7.0 (2026-12-13)
 
 - Fewer false alarms on honest papers (`geng_check.py`, `refs_check.py`):

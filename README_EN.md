@@ -22,16 +22,15 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.7: fewer false alarms, more of the common Chinese formats.** Section numbers, years and
-> hyperparameters in the text no longer enter the terminal-digit and Benford tests; the same method in a main table
-> and an ablation table, and identical sample-size columns, are no longer "duplicated data"; `[0, 6]` is no longer a
-> citation. On 48 Word documents we had at hand, the number with a high or medium data signal fell from 28 to 5 (one is a
-> deliberately fabricated test paper; the others are specification sheets and test reports whose numbers really do
-> repeat). New: `t=3.462，P=0.001` without degrees of freedom is checked against the bounds over every df;
-> baseline-characteristics tables with a `t/χ2值` row, `18/42` counts and multi-category variables; Wald, OR and 95% CI
-> against B and SE in regression tables; MS, F, P and totals in ANOVA tables. Near-duplicate image search is about
-> 3 times faster. [Read more →](#-what-it-checks)
+> **New in v1.8: fewer false alarms on clinical and experimental tables.** Measured on 88 published open-access
+> papers, the number with a high-risk signal fell from 49 to 11, and with a high or medium one from 72 to 48; in the 22
+> regression documents, planted problems included, no high or medium signal was lost. Repeated numbers now have to be specific before they are
+> reported (small integers, category codes and rounded P values are counted, not listed); an n (%) cell is first tried
+> with the valid or subgroup n; `n = 11,640` is no longer read as 11; small gaps in P and χ² from rounding or
+> truncation are low, unless they cross 0.05. Response-surface ANOVA tables and SPSS two-row regression headers are
+> now read. What remains is still a lead, not a conclusion. [Read more →](#-what-it-checks)
 >
+> v1.7: no digit tests on prose; t and χ² without degrees of freedom; baseline, regression and ANOVA tables.
 > v1.6: intervals, stars and effect sizes; AI-tool traces in references and images.
 
 > The name honours 耿同学 (Geng), whose public investigations of research misconduct inspired this tool. It is
@@ -71,7 +70,8 @@ Optional dependencies: `pip install -r requirements.txt`.
   numbers, years, hyperparameters) no longer enter the digit tests: columns get the χ² test, and a whole table is
   flagged when one final digit takes half of its values ("they all end in 5"). Duplicates carry their row labels
   and column headers; the same method in two tables and identical count columns (n, Support, Params) are listed as
-  info only.
+  info only. Since v1.8 a repeated run needs enough significant digits to be reported; repeats of small integers,
+  category codes and rounded P values are only counted.
 - **Reported statistics** (new in v1.2): `t(28) = 2.20, p = .036`, `F(2, 57) = …`, `r(48) = …`, `χ2(1) = …` and
   `z = …` are recomputed from the statistic and degrees of freedom, statcheck-style, allowing for rounding.
   A flipped significance decision is high risk; a result that only matches a one-tailed test is low. Chinese

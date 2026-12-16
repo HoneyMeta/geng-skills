@@ -21,6 +21,8 @@ REF_EN_RE = re.compile(r"\b(Figs?\.|Figures?|Tables?|Tab\.)\s*(\d+(?:\.\d+)?)(?:
 RANGE_SEP_RE = re.compile(r"^(?:[-–—~～至到]|to)$", re.I)
 CITATION_MARK_RE = re.compile(r"[\[［]\s*\d{1,4}(?:\s*[-–—~,，、]\s*\d{1,4})*\s*[\]］]|\\cite|文献|et\s+al\.|\(\s*[A-Z][a-z]+[^)]{0,40}\d{4}\s*\)")
 BROKEN_FIELD_RE = re.compile(r"错误\s*[!！]\s*(?:未找到引用源|书签未定义|文档中没有指定样式的文字)|Error!\s*(?:Reference source not found|Bookmark not defined|No text of specified style)", re.I)
+# "Supplementary Table 3" / 附表 3 number their own series, not the paper's Table 3
+SUPPLEMENT_PREFIX_RE = re.compile(r"(?:supplement(?:ary|al)?|suppl\.?|appendix|additional|extended\s+data|online|附|补充|附录)\s*$", re.I)
 
 
 def _norm_number(num):
@@ -85,12 +87,21 @@ def _references(lines, caption_lines):
         for sentence in re.split(r"(?<=[。！？；;])|(?<=\.)\s+(?=[A-Z])", line):
             cited_elsewhere = bool(CITATION_MARK_RE.search(sentence))
             for m in REF_ZH_RE.finditer(sentence):
+                if SUPPLEMENT_PREFIX_RE.search(sentence[max(0, m.start() - 20):m.start()]):
+                    continue
                 for num in _expand_ref(_norm_number(m.group(2)), _norm_number(m.group(4)) if m.group(4) else None, m.group(3)):
                     refs.append({"kind": m.group(1), "number": num, "sentence": sentence.strip()[:160], "elsewhere": cited_elsewhere})
             for m in REF_EN_RE.finditer(sentence):
                 kind = _kind(m.group(1))
+                if SUPPLEMENT_PREFIX_RE.search(sentence[max(0, m.start() - 20):m.start()]):
+                    continue
+                second = m.group(4)
+                after = sentence[m.end():m.end() + 14]
+                if second and (re.match(r"\s*[%％]|\.\d", after) or ("." in second) != ("." in m.group(2))
+                               or m.group(3) == "," and re.match(r"\s*(?:(?:of|patients|participants|cases)\b|例)", after)):
+                    second = None  # "Table 1, 76.7% of participants": a number of the sentence, not a second table
                 if kind:
-                    for num in _expand_ref(m.group(2), m.group(4), m.group(3)):
+                    for num in _expand_ref(m.group(2), second, m.group(3)):
                         refs.append({"kind": kind, "number": num, "sentence": sentence.strip()[:160], "elsewhere": cited_elsewhere})
     return refs
 
