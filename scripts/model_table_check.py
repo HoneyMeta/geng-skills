@@ -4,6 +4,8 @@
   95% CI = exp(B ± 1.96·SE), and P from the Wald (df = 1) or from t (between df = 10 and df = ∞).
 - One-way / factorial ANOVA tables: MS = SS/df, F = MS / MS(error), P from F(df, df_error),
   and for one-way tables SS and df of the total row.
+- Effect-only tables (v1.9; e.g. "Type III" tables that list the effects but no error row): only MS = SS/df,
+  since F and P need the error term. Tables with several error rows (repeated measures) stay skipped.
 
 Every recomputation uses the rounding interval of each input plus 2 % slack, so only clear disagreements are
 reported. Findings: regression_row_inconsistent, anova_table_inconsistent.
@@ -212,12 +214,15 @@ def _check_anova(t, grid, source_label, alpha=0.05):
     rsm = len(pure) == 1 and len(errors) == 2
     if rsm:
         errors = [e for e in errors if e[0] != pure[0][0]]
-    if len(errors) != 1:
-        return [], False  # repeated-measures tables have several error terms
-    er, erow = errors[0]
 
     def get(row, key):
         return _num(row[cols[key]]) if key in cols and cols[key] < len(row) else None
+
+    if not errors:
+        return _check_effect_only(t, rows, cols, get, source_label)
+    if len(errors) != 1:
+        return [], False  # repeated-measures tables have several error terms
+    er, erow = errors[0]
 
     df_err = get(erow, "df")
     if df_err is None or df_err[0] <= 0:
@@ -284,6 +289,33 @@ def _check_anova(t, grid, source_label, alpha=0.05):
                         "单因素表另核总计的 SS 与 df，已考虑四舍五入并留 2% 余量）。"
                         + ("重算后 α=0.05 的显著性结论与报告相反。" if flip else "")
                         + "请对照统计软件的原始输出复核。"),
+    }], True
+
+
+def _check_effect_only(t, rows, cols, get, source_label):
+    """An ANOVA table without an error row (effects only): F and P cannot be recomputed, MS = SS/df can."""
+    if "ss" not in cols or "ms" not in cols:
+        return [], False
+    issues, checked = [], 0
+    for _r, row in rows:
+        df, ss, ms = get(row, "df"), get(row, "ss"), get(row, "ms")
+        if df is None or ss is None or ms is None or df[0] <= 0 or df[0] != int(df[0]):
+            continue
+        checked += 1
+        if not _fits(ms, (ss[0] - ss[1]) / df[0], (ss[0] + ss[1]) / df[0]):
+            issues.append({"row": row[0], "cell": "MS", "reported": ms[0], "recomputed": round(ss[0] / df[0], 3)})
+    if checked < 2:
+        return [], False  # one row with SS, df and MS is too little to call this an ANOVA table
+    if not issues:
+        return [], True
+    where = "、".join(f"{i['row']} {i['cell']}" for i in issues[:6])
+    return [{
+        "type": "anova_table_inconsistent",
+        "severity": "medium",
+        "location": stats_check._tlabel(source_label, t),
+        "stat": {"issues": issues, "effectOnly": True, "rowsChecked": checked},
+        "explanation": (f"方差分析表内部对不上：{where}（均方应等于平方和除以自由度，已考虑四舍五入并留 2% 余量）。"
+                        "这张表没有误差行，F 和 P 无法重算，只核了均方。请对照统计软件的原始输出复核。"),
     }], True
 
 

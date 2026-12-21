@@ -1,8 +1,9 @@
 # geng-skills 可选增强依赖。
 # 注意：数据检查（data 子命令）零依赖即可运行——docx 用标准库 zipfile 解析。
-# 以下仅用于图片处理与 PDF 报告；缺失时会自动降级（跳过尺寸/拼版、PDF 降级为 HTML）。
+# 以下仅用于图片处理、PDF 报告与 Word 批注版；缺失时会自动降级（跳过尺寸/拼版、PDF 降级为 HTML、不写批注版）。
 
 Pillow>=9.1      # 图片尺寸读取 + 缩略图拼版（contact sheet）+ 感知哈希近重复检测
 reportlab>=3.6   # PDF 报告生成（缺失则输出 HTML）；无中文 TTF 时自动使用内置 STSong-Light
+python-docx>=1.2 # Word 论文的批注版副本（<原文件名>.geng-comments.docx）；缺失则只生成报告
 PyMuPDF>=1.23    # 可选：把 LaTeX 的 PDF 矢量图渲染成 PNG 预览，供拼版和模型看图；
                  #       --fetch-baselines 时把没有 HTML 版的被引论文 PDF 转成文本

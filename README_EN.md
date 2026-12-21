@@ -22,7 +22,15 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.8: fewer false alarms on clinical and experimental tables.** Measured on 88 published open-access
+> **New in v1.9: a report you can read, and the signals marked in your Word file.** The report was redesigned: it opens
+> with the number of high, medium and low signals and the review progress (confirmed · needs review · explained)
+> instead of a score; each of the seven check groups says whether it found nothing or was not run; numbers are written
+> out instead of raw JSON; signals the model judged explainable move to a short table at the end. For a Word paper
+> geng-skills also writes an **annotated copy** (`paper.geng-comments.docx`) with each signal as a comment on its cell,
+> sentence, caption or reference entry; the original file is not touched (needs python-docx 1.2+). ANOVA tables that
+> list only effect rows, without an error row, now get MS = SS/df checked. [See the sample →](#-sample-report)
+>
+> v1.8: fewer false alarms on clinical and experimental tables. Measured on 88 published open-access
 > papers, the number with a high-risk signal fell from 49 to 11, and with a high or medium one from 72 to 48; in the 22
 > regression documents, planted problems included, no high or medium signal was lost. Repeated numbers now have to be specific before they are
 > reported (small integers, category codes and rounded P values are counted, not listed); an n (%) cell is first tried
@@ -47,10 +55,14 @@ looking at the images) and writes the verdicts. Nothing in the report is a findi
 
 ## 📸 Sample report
 
-![geng-skills sample report](docs/assets/sample-report.png)
+![geng-skills sample report](docs/assets/sample-report.png?v=20261220)
 
-> A report generated for a test manuscript with fabricated data and a retouched t-SNE plot: risk table (data signals +
-> model review), image forensics, overall conclusion and disclaimer. The report is in Chinese.
+> The first two pages of the PDF report for the test manuscript [testdoc/clinical_paper.docx](testdoc/clinical_paper.docx),
+> which has planted problems (table arithmetic, duplicate figure numbers, a fabricated reference). It opens with the
+> number of script signals, the review progress and the overall conclusion, then an overview of the seven check groups
+> ("not run" kept apart from "nothing found"), then each signal with its explanation, key numbers and the model's
+> verdict; signals judged explainable come last. A Word paper also gets an annotated copy with the same signals as
+> comments. The report is in Chinese.
 
 ## 🚀 Install and use
 
@@ -61,7 +73,9 @@ Install by telling your AI assistant:
 Then: **"Use geng-skills to check my paper for data and image integrity problems"** (add "and verify the
 references online" to let the AI look up the references itself and, with `--verify-refs`, query Crossref, "and check the compared methods against their original papers
 online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to check the data file too).
-Optional dependencies: `pip install -r requirements.txt`.
+Optional dependencies: `pip install -r requirements.txt` (Pillow, reportlab, python-docx for the annotated Word copy,
+PyMuPDF). For a `.docx` paper the report step also writes `<name>.geng-comments.docx`, a copy with every signal as a
+Word comment; `--no-annotate` turns it off.
 
 ## 🔍 What it checks
 
@@ -106,7 +120,8 @@ Optional dependencies: `pip install -r requirements.txt`.
   same check. Baseline-characteristics tables are read with a `t/χ2值` / `统计值` row, `18/42` counts and
   multi-category variables (χ² with k − 1 df). Regression tables (logistic, Cox, linear) are recomputed row by row:
   Wald = (B/SE)², t = B/SE, OR = e^B, 95% CI = exp(B ± 1.96·SE) and P. ANOVA tables: MS = SS/df,
-  F = MS/MS(error), P, and the total row of one-way tables.
+  F = MS/MS(error), P, and the total row of one-way tables; tables with effect rows only (no error row) get MS = SS/df
+  (v1.9).
 - **AI-tool traces** (new in v1.6): reference entries carrying `utm_source=chatgpt.com`, `oaicite` or `turn0search3`
   are flagged and checked first (entries pasted from a chatbot answer are the likeliest to be wrong or not exist);
   such markers in the body text get a note. Images whose metadata marks them as AI-generated (IPTC

@@ -21,12 +21,13 @@
 </div>
 
 > [!TIP]
-> **v1.8「临床表和实验表少报假警」**：用 88 篇公开发表的论文实测，出现高风险信号的从 49 篇降到 11 篇，高/中风险合计从 72 篇降到 48 篇；
-> 22 份回归测试稿（含故意埋了问题的）的高、中风险信号一条没少。主要改动：重复的数字要足够具体才报（小整数、类别编码、取整的 P 值只计数）；
-> n(%) 先看是不是按有效人数或亚组人数算的；`n = 11,640` 不再读成 11；取整、截断造成的 P 值和 χ² 小出入降为低风险，跨过 0.05 的照报。
-> 还能读响应面方差分析表和 SPSS 两行表头的回归表。剩下的信号仍是线索，不是结论。
-> [看详情 →](#-能查什么)
+> **v1.9「报告看得懂，问题标回原文」**：报告重新排版——开头是高/中/低风险的个数和判读进度（确认问题 · 需复核 · 可解释），
+> 不再给总分；七类检查逐项写"未发现"还是"未检查"；数字用中文写出来，不再贴原始 JSON；判读为"可解释"的收到最后一张小表。
+> Word 论文另外生成一份**批注版副本**（`论文.geng-comments.docx`）：每条信号作为批注挂在对应的单元格、句子、表题或参考文献条目上，
+> 原文件不动（需要 python-docx 1.2+）。另外，只列效应行、没有误差行的方差分析表（多因素表常见）也核对 MS = SS / df。
+> [看示例 →](#-报告示例)
 >
+> v1.8：临床表和实验表少报假警（88 篇公开论文实测，高风险 49 → 11 篇）。
 > v1.7：正文数字不参与末位检验；没写自由度的 t / χ²、一般资料表、回归表与方差分析表。
 > v1.6：置信区间与 P 值、显著性星号、相关矩阵、效应量与 F 值；参考文献与图片里的 AI 工具痕迹。
 
@@ -39,10 +40,12 @@
 
 ## 📸 报告示例
 
-![geng-skills 检测报告示例](docs/assets/sample-report.png)
+![geng-skills 检测报告示例](docs/assets/sample-report.png?v=20261220)
 
-> 自动导出 PDF：风险分级表（数据异常 + 模型判读）、图像取证表、整体结论与免责声明。
-> 上图为对一份含人造数据 + 修饰过的 t-SNE 图的测试稿生成的报告。
+> 上图是 PDF 报告的前两页，来自仓库里的测试稿 [testdoc/clinical_paper.docx](testdoc/clinical_paper.docx)（故意埋了表格算错、编号重复、
+> 虚构参考文献等问题）。开头是脚本筛出的信号个数、模型判读进度和整体结论；接着是七类检查的概览（"未检查"和"未发现"分开写）；
+> 然后是逐条信号：说明、关键数字、模型判读，判读为"可解释"的单列在后面。
+> Word 论文还会得到一份批注版副本，同样的信号挂在原文对应位置。
 
 ## 📦 安装
 
@@ -58,7 +61,7 @@ AI 会把本仓库拉取到它的 skills 目录，装好后重启客户端即可
 可选增强依赖（图片处理与近重复检测 + PDF 报告 + PDF 矢量图预览）：
 
 ```bash
-pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、PyMuPDF（可选）；缺失会自动降级
+pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、python-docx（Word 批注版）、PyMuPDF（可选）；缺失会自动降级
 ```
 > 数据与文本检查零依赖即可运行（Python 3.9+，docx 用标准库解析）。
 
@@ -69,6 +72,7 @@ pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、Py
 > **使用 geng-skills 这个技能** 检查我这篇论文有没有数据/图像造假风险
 
 AI 会按技能流程自动：抽数据跑取证统计、重算正文 p 值、检查参考文献 → 核对对比方法（找被引原文对数值）→ 抽图片、跑近重复检测并用视觉判读 PS 痕迹 → 生成 PDF 报告。
+Word 论文还会多一份批注版副本 `论文.geng-comments.docx`，在 Word 里打开就能看到每条信号挂在哪个单元格、哪句话上（原文件不会被改动）。
 
 有原始数据（Excel / CSV）的话，一起给它：
 
@@ -107,7 +111,8 @@ python scripts/geng_check.py grim   --mean 3.45 --n 20 --decimals 2          # �
 python scripts/geng_check.py grimmer --mean 3.00 --sd 0.85 --n 5 --decimals 2
 python scripts/geng_check.py sprite --mean 2.0 --sd 3.0 --n 20 --min 1 --max 7
 # 4) 生成报告（合并 AI 判读 verdicts.json）
-python scripts/geng_check.py report --findings findings.json --verdicts verdicts.json --out report.pdf
+python scripts/geng_check.py report --findings findings.json --verdicts verdicts.json --out report.pdf --input paper.docx
+#    Word 原文时另写批注版 paper.geng-comments.docx（不要可加 --no-annotate）
 ```
 </details>
 
@@ -201,7 +206,7 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 | 统计量（v1.7） | 没写自由度 | `t=3.462，P=0.001`、`χ2=4.865，P=0.027` 的 P 落在所有自由度给出的上下界之外；怎么取都不显著却报显著为高风险；表格的 t / χ² 列同样处理 |
 | 统计量（v1.7） | 一般资料表 | `t/χ2值`、`统计值` 行，`18/42` 人数，多类别变量按 k−1 自由度重算 χ² |
 | 统计量（v1.7） | 回归表 | Wald=(B/SE)²、t=B/SE、OR=e^B、95%CI=exp(B±1.96·SE)、P；显著性反转或同表 ≥3 行为高风险 |
-| 统计量（v1.7） | 方差分析表 | MS=SS/df、F=MS/MS误差、P，单因素表的总计 SS 与 df；响应面表（v1.8） |
+| 统计量（v1.7） | 方差分析表 | MS=SS/df、F=MS/MS误差、P，单因素表的总计 SS 与 df；响应面表（v1.8）；只列效应行、没有误差行的表只核对 MS=SS/df（v1.9） |
 | 参考文献（v1.6） | AI 工具痕迹 | 条目里有 `utm_source=chatgpt.com`、`oaicite`、`turn0search3` 等，必定优先核对；正文残留另行提示 |
 | 排版（v1.5） | 图表编号 | 引用了不存在的图表、编号重复/跳号、从未被引用、"错误！未找到引用源"、LaTeX 未定义/重复的 label |
 | 对比方法 | 对比表 | 加粗却不是本列最优、F1 不在 P/R 之间、有界指标超过 100%、同一基线跨表数值不同 |
@@ -224,7 +229,10 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 - `extracted_images/` + `manifest.json` — 全部图片、尺寸、sha1、引用次数、完全重复分组（`exactDuplicateFiles`）、
   一图多用（`reusedImages`）、近重复子图（`nearDuplicates`，附 `_near_dup_*.png` 对照图）、元数据带 AI 生成标记的图片（`generatorMarkedImages`）、缩略图拼版；
   LaTeX 的 PDF 矢量图另有 `*.preview.png`。
-- `report.pdf`（或降级 `report.html`）— 风险分级表 + 参考文献核查表 + 对比方法核查表 + 图表编号（排版类）+ 图像判读 + 整体结论 + 免责声明。
+- `report.pdf`（或降级 `report.html`）— 信号个数与判读进度、整体结论、七类检查概览、逐条信号（说明 + 关键数字 + 模型判读）、
+  判读为可解释的信号、对比方法核查、参考文献核查、图表编号（排版类）、图像判读、免责声明。
+- `<原文件名>.geng-comments.docx`（v1.9，仅 Word 原文）— 批注版副本：每条信号是一条批注，挂在对应的单元格、句子、表题或参考文献条目上；
+  判读为"可解释"的不批注；原文件不动。需要 `python-docx>=1.2`，没有时报告照常生成，只是提示未生成批注版。
 
 ## ⚠️ 限制
 

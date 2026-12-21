@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.9.0 (2026-12-20)
+
+A report that reads like a report, the signals marked in the Word file, and one more ANOVA check.
+
+- Report (`geng_check.py report`, HTML and PDF from one view model, `report_view`):
+  - no overall score; the top shows the number of high, medium and low script signals and the review progress,
+    `判读后：确认问题 x · 需复核 y · 可解释 z`, plus `· 未判读 n` when some are not judged; with no verdicts at all it
+    says "模型尚未判读，以下只是脚本筛出的信号，不是结论。";
+  - an overview of seven check groups (data, statistics and table arithmetic, references, compared methods, text
+    traces, figure and table numbering, images), each "未发现" (checked, nothing found), "未检查（reason）" or the
+    counts per risk;
+  - signals in three columns (signal / explanation and numbers / verdict), sorted by risk, then confirmed → needs
+    review → not judged; `stat` is written out as 2–4 labelled numbers instead of raw JSON (`stat_pairs`);
+  - signals judged 可解释 move to a short table at the end; verdict colours red / amber / grey;
+  - PDF rows are no longer split across pages (a row taller than a page still may be), section titles do not end a
+    page, page numbers in the footer.
+- Annotated Word copy (`docx_comments.py`, new): for a `.docx` paper `report` also writes
+  `<name>.geng-comments.docx` next to the report, one Word comment per signal (author `geng-skills`), anchored on the
+  cell, the sentence, the table caption or the reference entry; caption-number gaps go on the first caption of
+  that kind and signals about the whole document (P-value bunching) on the title paragraph, with their scope; signals judged 可解释 are not annotated; the original
+  file is not changed (checked by hash). Tables are numbered as `data` reads them (every `w:tbl`, nested ones
+  included; `gridSpan` columns). `--input` names the original, `--no-annotate` turns it off. Needs python-docx 1.2 or
+  later (optional, added to `requirements.txt`); without it the report is written as before.
+- ANOVA tables with effect rows only (`model_table_check.py`): a table with SS, df and MS columns but no error row
+  (Type III tables printed without the residual) gets MS = SS/df checked when at least two rows have an integer df;
+  `anova_table_inconsistent` with `stat.effectOnly`. On the 158 test documents: 7 more tables read, no new signal.
+- User-Agent `geng-skills/1.9`.
+
 ## 1.8.0 (2026-12-15)
 
 Fewer false alarms on papers with real clinical and experimental tables. Measured on 88 published open-access papers

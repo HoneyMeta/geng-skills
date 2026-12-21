@@ -16,7 +16,7 @@ description: >-
   灵感来自"耿同学"的学术打假方法。当用户要检查论文数据/图片/对比实验是否有造假或虚报风险、做投稿前诚信自查、
   或要生成数据完整性/图像取证报告时使用。
 license: MIT
-compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺寸/拼版/近重复检测）、reportlab（PDF 报告）、PyMuPDF（PDF 矢量图预览、被引论文 PDF 转文本）均为可选；--verify-refs 需要联网访问 api.crossref.org；--fetch-baselines 需要联网访问 export.arxiv.org / arxiv.org、api.openalex.org、api.crossref.org、api.github.com 及文中的代码/数据链接。两者都必须先征得用户同意。
+compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺寸/拼版/近重复检测）、reportlab（PDF 报告）、python-docx 1.2+（Word 批注版副本）、PyMuPDF（PDF 矢量图预览、被引论文 PDF 转文本）均为可选；--verify-refs 需要联网访问 api.crossref.org；--fetch-baselines 需要联网访问 export.arxiv.org / arxiv.org、api.openalex.org、api.crossref.org、api.github.com 及文中的代码/数据链接。两者都必须先征得用户同意。
 ---
 
 # geng-skills · 论文诚信自检
@@ -301,10 +301,17 @@ LaTeX 的 PDF 矢量图在装了 PyMuPDF 时会渲染出 `*.preview.png`，看�
 
 ### 步骤 4 · 生成报告
 ```
-python scripts/geng_check.py report --findings findings.json --verdicts verdicts.json --out report.pdf
+python scripts/geng_check.py report --findings findings.json --verdicts verdicts.json --out report.pdf [--input paper.docx]
 ```
-得到 `report.pdf`（含中文字体、风险分级表、参考文献核查表、对比方法核查表、图表编号（排版类）表、图像判读表、整体结论、免责声明）。
+得到 `report.pdf`：信号个数（高/中/低）与判读进度、整体结论、七类检查概览（"未发现"与"未检查"分开）、逐条信号与模型判读、
+判读为"可解释"的信号、对比方法核查、参考文献核查、图表编号（排版类）、图像判读、免责声明。
 无 reportlab 时自动产出 `report.html`。报告格式见 [references/report_format.md](references/report_format.md)。
+
+原文是 Word 时，同一步还会在报告旁边写一份**批注版副本** `<原文件名>.geng-comments.docx`：每条信号是一条 Word 批注，
+挂在对应的单元格、句子、表题或参考文献条目上；判读为"可解释"的不批注；原文件不动。原文默认按 findings.json 里的文件名
+在当前目录和 findings.json 所在目录找，找不到时用 `--input` 指定；不需要时加 `--no-annotate`。需要 `python-docx>=1.2`，
+没装时报告照常生成，终端会提示未生成批注版。把两个文件都交给用户：报告看全貌，批注版在 Word 里逐条改。
+**判读要先写完再生成报告**：没写 verdicts.json 时报告开头会写"模型尚未判读，以下只是脚本筛出的信号"，批注也会注明"尚未判读"。
 
 ## 严重度判读尺度（建议）
 

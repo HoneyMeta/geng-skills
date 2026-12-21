@@ -59,6 +59,7 @@ if _SCRIPT_DIR not in sys.path:
 
 import baseline_check  # noqa: E402
 import consistency_check  # noqa: E402
+import docx_comments  # noqa: E402
 import numbering_check  # noqa: E402
 import rawdata_check  # noqa: E402
 import reference_audit  # noqa: E402
@@ -1841,121 +1842,6 @@ def build_report_model(findings_path, verdicts_path):
     return data, verdicts
 
 
-def generate_html_report(data, verdicts, out_html, template_path=None):
-    rows = []
-    findings = data.get("findings", [])
-    vmap = {v.get("id"): v for v in verdicts.get("verdicts", [])}
-    findings_sorted = sorted(findings, key=lambda f: SEV_ORDER.get(f.get("severity"), 9))
-    numbering_rows = []
-    for fd in findings_sorted:
-        v = vmap.get(fd.get("id"), {})
-        verdict = v.get("verdict", "—")
-        comment = v.get("comment", "")
-        (numbering_rows if fd.get("type") in NUMBERING_TYPES else rows).append(
-            f"<tr class='sev-{_html_escape(fd.get('severity',''))}'>"
-            f"<td>{_html_escape(fd.get('id',''))}</td>"
-            f"<td>{SEV_LABEL.get(fd.get('severity'),'')}</td>"
-            f"<td>{_html_escape(type_label(fd.get('type','')))}<br><small>{_html_escape(fd.get('type',''))}</small></td>"
-            f"<td>{_html_escape(fd.get('location',''))}</td>"
-            f"<td>{_html_escape(fd.get('explanation',''))}<br><small>{_html_escape(json.dumps(fd.get('stat',{}), ensure_ascii=False))}</small></td>"
-            f"<td><b>{_html_escape(str(verdict))}</b><br>{_html_escape(comment)}</td>"
-            f"</tr>"
-        )
-    image_rows = []
-    for iv in verdicts.get("imageVerdicts", []):
-        image_rows.append(
-            f"<tr class='sev-{_html_escape(iv.get('severity','info'))}'>"
-            f"<td>{_html_escape(iv.get('file',''))}</td>"
-            f"<td>{SEV_LABEL.get(iv.get('severity','info'),'')}</td>"
-            f"<td>{_html_escape(iv.get('issue',''))}</td>"
-            f"<td>{_html_escape(iv.get('comment',''))}</td>"
-            f"</tr>"
-        )
-    baseline_rows = []
-    for bv in verdicts.get("baselineVerdicts", []):
-        cells = "".join(
-            f"<td>{'<b>' if k == 'verdict' else ''}{_html_escape(str(bv.get(k, '') or ''))}{'</b>' if k == 'verdict' else ''}"
-            + (f"<br><small>{SEV_LABEL.get(bv.get('severity'), '')}</small>" if k == "verdict" and bv.get("severity") else "")
-            + (f"<br><small>{_html_escape(bv.get('source', ''))}</small>" if k == "comment" and bv.get("source") else "")
-            + "</td>"
-            for k, _h in BASELINE_VERDICT_COLUMNS)
-        baseline_rows.append(f"<tr class='sev-{_html_escape(bv.get('severity', 'info'))}'>{cells}</tr>")
-    baseline_head = "".join(f"<th>{h}</th>" for _k, h in BASELINE_VERDICT_COLUMNS)
-    reference_rows = []
-    for rv in verdicts.get("referenceVerdicts", []):
-        cells = "".join(
-            f"<td>{'<b>' if k == 'verdict' else ''}{_html_escape(str(rv.get(k, '') or ''))}{'</b>' if k == 'verdict' else ''}"
-            + (f"<br><small>{SEV_LABEL.get(rv.get('severity'), '')}</small>" if k == "verdict" and rv.get("severity") else "")
-            + "</td>"
-            for k, _h in REFERENCE_VERDICT_COLUMNS)
-        reference_rows.append(f"<tr class='sev-{_html_escape(rv.get('severity', 'info'))}'>{cells}</tr>")
-    reference_head = "".join(f"<th>{h}</th>" for _k, h in REFERENCE_VERDICT_COLUMNS)
-    rsummary = reference_summary(data, verdicts)
-    n_reference_issues = sum(1 for rv in verdicts.get("referenceVerdicts", []) if rv.get("severity") in ("high", "medium", "low"))
-    bsummary = baseline_summary(data)
-    sev_counts = data.get("severityCounts", {})
-    overall = verdicts.get("overallAssessment", "（待模型填写整体结论）")
-    n_baseline_issues = sum(1 for bv in verdicts.get("baselineVerdicts", []) if bv.get("severity") in ("high", "medium", "low"))
-
-    html = f"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<title>geng-skills 论文诚信自检报告</title>
-<style>
-body{{font-family:'Segoe UI',-apple-system,Arial,'Microsoft YaHei',sans-serif;margin:32px;color:#1a1a1a}}
-h1{{text-align:center}}
-.meta{{background:#f6f7f9;padding:12px 16px;border-radius:8px;margin:16px 0;font-size:14px}}
-.cards{{display:flex;gap:12px;margin:16px 0;flex-wrap:wrap}}
-.card{{flex:1;min-width:120px;background:#fff;border:1px solid #e4e6eb;border-radius:8px;padding:12px;text-align:center}}
-.card .n{{font-size:28px;font-weight:700}}
-table{{width:100%;border-collapse:collapse;margin:16px 0;font-size:13px}}
-th,td{{border:1px solid #e4e6eb;padding:8px;vertical-align:top;text-align:left}}
-th{{background:#f0f2f5}}
-.sev-high{{background:#fdecec}}.sev-medium{{background:#fff5e6}}.sev-low{{background:#fffbe6}}
-.overall{{background:#eef6ff;border:1px solid #cfe3ff;border-radius:8px;padding:16px;margin:16px 0}}
-small{{color:#666}}
-.footer{{margin-top:24px;font-size:12px;color:#888;text-align:center}}
-</style></head><body>
-<h1>geng-skills · 论文诚信自检报告</h1>
-<div class="meta">
-<b>文档：</b>{_html_escape(str(data.get('source','—')))}
-<b>生成时间：</b>{datetime.now().strftime('%Y-%m-%d %H:%M')}
-<b>检测类型：</b>数据完整性 + 统计量与表格算术 + 参考文献核查 + 对比方法核查 + 图像取证（投稿前自检）
-</div>
-<div class="cards">
-<div class="card"><div class="n">{sev_counts.get('high',0)}</div>高风险</div>
-<div class="card"><div class="n">{sev_counts.get('medium',0)}</div>中风险</div>
-<div class="card"><div class="n">{sev_counts.get('low',0)}</div>低风险</div>
-<div class="card"><div class="n">{n_baseline_issues}</div>对比方法问题</div>
-<div class="card"><div class="n">{n_reference_issues}</div>参考文献问题</div>
-<div class="card"><div class="n">{len(verdicts.get('imageVerdicts',[]))}</div>图像问题</div>
-</div>
-<div class="overall"><b>整体结论：</b><br>{_html_escape(str(overall))}</div>
-<h2>数据异常 + 模型判读</h2>
-<table><thead><tr><th>ID</th><th>风险</th><th>类型</th><th>位置</th><th>信号说明 / 统计</th><th>模型判读</th></tr></thead>
-<tbody>{''.join(rows) if rows else '<tr><td colspan=6>未检出数据异常信号。</td></tr>'}</tbody></table>
-<h2>对比方法核查（模型对照被引原文判读）</h2>
-<p><small>{_html_escape(bsummary) if bsummary else '本次未做对比方法核查。'}</small></p>
-<table><thead><tr>{baseline_head}</tr></thead>
-<tbody>{''.join(baseline_rows) if baseline_rows else '<tr><td colspan=8>未核对对比方法，或模型未写入 baselineVerdicts。</td></tr>'}</tbody></table>
-<h2>参考文献核查（离线信号 + 模型逐条核对）</h2>
-<p><small>{_html_escape(rsummary) if rsummary else '本次未做参考文献核查。'}</small></p>
-<table><thead><tr>{reference_head}</tr></thead>
-<tbody>{''.join(reference_rows) if reference_rows else '<tr><td colspan=4>模型未写入 referenceVerdicts（未逐条核对参考文献）。</td></tr>'}</tbody></table>
-<h2>图表编号与交叉引用（排版类问题，不作为诚信信号）</h2>
-<table><thead><tr><th>ID</th><th>风险</th><th>类型</th><th>位置</th><th>说明 / 统计</th><th>模型判读</th></tr></thead>
-<tbody>{''.join(numbering_rows) if numbering_rows else '<tr><td colspan=6>未发现图表编号或交叉引用问题。</td></tr>'}</tbody></table>
-<h2>图像取证（模型视觉判读）</h2>
-<table><thead><tr><th>图片</th><th>风险</th><th>问题</th><th>说明</th></tr></thead>
-<tbody>{''.join(image_rows) if image_rows else '<tr><td colspan=4>未发现图像问题或未进行图像判读。</td></tr>'}</tbody></table>
-<div class="footer">
-本报告为投稿前科研诚信【自检】参考，不构成造假结论，亦不对应任何官方检测系统。<br>
-geng-skills · 灵感来自"耿同学"的学术打假 · 开源工具
-</div>
-</body></html>"""
-    with open(out_html, "w", encoding="utf-8") as f:
-        f.write(html)
-    return out_html
-
-
 def _html_escape(s):
     return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
@@ -1997,189 +1883,567 @@ def register_cjk_font(pdfmetrics, TTFont):
         return "Helvetica"
 
 
+# ---------------------------------------------------------------------------
+# 报告视图（HTML 与 PDF 共用）：结论区、七组概览、信号表、各核查表
+# ---------------------------------------------------------------------------
+
+REPORT_INK = "#1F2933"
+REPORT_MUTED = "#6B7280"
+REPORT_LINE = "#E3E7ED"
+REPORT_SOFT = "#F6F7F9"
+REPORT_ACCENT = "#24406B"
+SEV_COLORS = {"high": ("#C92A2A", "#FFF0F0"), "medium": ("#D9730D", "#FFF4E6"),
+              "low": ("#2F9E44", "#EBF7EE"), "info": ("#6B7280", "#F1F3F5")}
+SEV_TAG = {"high": "高风险", "medium": "中风险", "low": "低风险", "info": "提示"}
+FINDING_VERDICTS = ("确认问题", "需复核", "可解释")
+VERDICT_ORDER = {"确认问题": 0, "需复核": 1, "": 2, "可解释": 3}
+# "可解释" 不等于 "通过"，所以用灰色而不是绿色
+VERDICT_COLORS = {"确认问题": "#C92A2A", "需复核": "#D9730D", "可解释": "#6B7280", "": "#9CA3AF"}
+REPORT_SCOPE = "数据完整性 + 统计量与表格算术 + 参考文献核查 + 对比方法核查 + 图像取证（投稿前自检）"
+DISCLAIMER = "本报告为投稿前科研诚信【自检】参考，不构成造假结论，亦不对应任何官方检测系统。"
+
+# 七组：报告里的概览按这个顺序，每个 finding type 必须属于其中一组（测试里有检查）
+CHECK_GROUPS = [
+    ("data", "数据完整性", "末位数字、首位数字、等差数列、重复数据、小数位、GRIM / GRIMMER",
+     {"terminal_digit_uniformity", "benford_first_digit", "arithmetic_progression", "duplicate_data_block", "duplicate_row",
+      "duplicate_column", "decimal_place_inconsistency", "grim_inconsistent", "grimmer_inconsistent"}),
+    ("stats", "统计量与表格算术", "p 值、t / χ²、置信区间、星号、相关矩阵、效应量、例数与百分比、合计与均值、回归和方差分析表",
+     {"reported_p_inconsistent", "p_value_bunching", "ci_bounds_invalid", "ci_p_inconsistent", "ci_asymmetric",
+      "significance_star_mismatch", "correlation_matrix_invalid", "effect_size_inconsistent", "count_percent_mismatch",
+      "table_total_mismatch", "table_average_mismatch", "subgroup_sum_mismatch", "reported_t_inconsistent",
+      "reported_chi2_inconsistent", "df_exceeds_sample", "regression_row_inconsistent", "anova_table_inconsistent",
+      "text_table_mismatch"}),
+    ("references", "参考文献", "引用与文献对应、题录、DOI、撤稿；模型逐条核对",
+     {"citation_without_reference", "reference_never_cited", "duplicate_reference", "reference_doi_not_found",
+      "reference_doi_mismatch", "cited_retracted_work", "reference_not_found", "author_year_citation_unmatched",
+      "citation_year_mismatch"} | REFERENCE_TYPES),
+    ("baselines", "对比方法", "对比表里的基线数值、加粗、提升幅度；被引原文核对", set(BASELINE_TYPES)),
+    ("text", "文字痕迹", "扭曲短语、AI 对话工具痕迹", {"tortured_phrases", "ai_tool_artifact_in_text"}),
+    ("numbering", "图表编号与交叉引用", "排版类问题，不作为诚信信号", set(NUMBERING_TYPES)),
+    ("images", "图像", "模型看图判读：重复使用、拼接、AI 生成标记", set()),
+]
+GROUP_OF_TYPE = {t: key for key, _name, _scope, types in CHECK_GROUPS for t in types}
+
+# stat 里常见字段的中文名；没有中文名的字段不显示（除非一个都没有，才退回原名）
+STAT_LABELS = {
+    "reported": "报告值", "recomputed": "重算值", "recomputedRange": "重算范围", "recomputedT": "重算 t",
+    "recomputedP": "重算 p", "statistic": "统计量", "test": "检验", "pValue": "p", "pBounds": "p 范围",
+    "chi2": "χ²", "F": "F", "df": "自由度", "df1": "自由度 1", "df2": "自由度 2", "dof": "自由度", "dfError": "误差自由度",
+    "n": "例数", "significanceFlip": "显著性反转", "decisionError": "显著性结论改变", "oneTailedConsistent": "按单侧可成立",
+    "count": "处数", "mismatched": "对不上的处数", "occurrences": "出现次数", "cells": "单元格", "cell": "单元格",
+    "label": "行", "labels": "行标签", "row": "行", "column": "列", "columns": "列", "table": "表", "method": "方法",
+    "kind": "类别", "file": "文件", "doi": "DOI", "dominantShare": "最常见数字占比", "dominantDigit": "最常见数字",
+    "missing": "缺少", "missingNumbers": "缺少的编号", "captions": "题注", "duplicates": "重复", "citations": "引用",
+    "referenceCount": "文献条数", "issues": "问题", "examples": "示例", "keys": "标签", "values": "数值", "value": "数值",
+    "claimed": "文中声称", "sentence": "句子", "sentences": "句子", "year": "年份", "paperYear": "本文年份",
+    "sourceYear": "原文年份", "title": "标题", "status": "状态", "commonDifference": "公差", "length": "长度",
+    "sameEntity": "同一对象", "distinctPrecisions": "小数位种类", "dominantDecimals": "主要小数位",
+    "asymmetry": "不对称度", "effectSize": "效应量", "impliedValue": "推算值", "impliedRange": "推算范围",
+    "binomialP": "二项检验 p", "groups": "组数", "phrases": "短语", "sd": "标准差", "problem": "问题",
+    "observed": "观测值", "unit": "单位", "total": "合计", "sum": "各项之和", "each": "每组", "mean": "均值",
+    "denominators": "可能的分母", "impliedN": "推算例数", "entries": "条目", "undefinedKeys": "未定义标签",
+    "crossrefTitle": "Crossref 标题", "notice": "撤稿声明", "phrase": "短语", "suggestion": "常见说法",
+    "B": "B", "SE": "SE", "variable": "变量", "url": "链接", "pages": "页码", "entry": "条目", "venue": "期刊",
+    "venueBrand": "出版社", "expectedPrefixes": "应有 DOI 前缀", "arxivId": "arXiv 编号", "arxivYear": "arXiv 提交年份",
+    "entryYear": "条目年份", "citation": "引用", "number": "编号", "today": "今天", "similarity": "相似度",
+}
+STAT_ITEM_KEYS = ("label", "cell", "reported", "recomputed", "total", "each", "sum", "column", "number", "citation", "sentence", "problem", "row")
+
+
+def _fmt_stat_value(value, width=48):
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    if isinstance(value, (int, str)):
+        text = str(value)
+        return text if len(text) <= width else text[: width - 1] + "…"
+    if isinstance(value, (list, tuple)) and all(isinstance(v, (int, float, str, bool)) for v in value):
+        shown = "、".join(_fmt_stat_value(v, 20) for v in list(value)[:4])
+        return shown + (f" 等 {len(value)} 个" if len(value) > 4 else "")
+    return ""
+
+
+def stat_pairs(stat, limit=4):
+    """finding.stat -> 2–4 个 (中文名, 值)；列表型字段写处数并举第一处。"""
+    if not isinstance(stat, dict):
+        return []
+    pairs, raw = [], []
+    for key, value in stat.items():
+        label = STAT_LABELS.get(key)
+        if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+            first = value[0]
+            keys = [k for k in STAT_ITEM_KEYS if k in first and _fmt_stat_value(first[k], 30) != ""][:3]
+            if len(value) == 1:  # one item: its fields are the pairs
+                pairs.extend((STAT_LABELS.get(k, k), _fmt_stat_value(first[k], 40)) for k in keys)
+                continue
+            bits = [f"{STAT_LABELS.get(k, k)} {_fmt_stat_value(first[k], 30)}" for k in keys]
+            text = f"{len(value)} 处" + ("；第一处：" + " · ".join(bits) if bits else "")
+            (pairs if label else raw).append((label or key, text))
+            continue
+        shown = _fmt_stat_value(value)
+        if shown == "":
+            continue
+        (pairs if label else raw).append((label or key, shown))
+    return (pairs or raw)[:limit]
+
+
+def short_location(location, source=""):
+    text = str(location or "")
+    if "#" in text:
+        head, tail = text.split("#", 1)
+        if not source or os.path.basename(head) == os.path.basename(str(source)) or head.endswith((".docx", ".tex")):
+            return tail
+    return text
+
+
+def _group_status(key, data, verdicts, findings):
+    """(状态, 各风险计数, 备注)：状态是 found / none / unchecked。"""
+    counts = Counter(fd.get("severity") for fd in findings if GROUP_OF_TYPE.get(fd.get("type")) == key)
+    extra = {"references": "referenceVerdicts", "baselines": "baselineVerdicts", "images": "imageVerdicts"}.get(key)
+    for item in (verdicts.get(extra) or []) if extra else []:
+        if item.get("severity") in ("high", "medium", "low"):
+            counts[item["severity"]] += 1
+    has_data = bool(data)
+    if key == "references":
+        checked = has_data and bool((data.get("references") or {}).get("entryCount") or (data.get("stats") or {}).get("referenceCount")
+                                    or counts or verdicts.get("referenceVerdicts"))
+        note = "" if checked else "文中没有识别出参考文献"
+    elif key == "baselines":
+        dossier = data.get("baselines") or {}
+        checked = bool(dossier.get("tables") or dossier.get("links") or verdicts.get("baselineVerdicts") or counts)
+        note = "" if checked else "没有识别出对比表"
+        if checked and not verdicts.get("baselineVerdicts"):
+            note = "模型未对照被引原文核对"
+    elif key == "images":
+        checked = bool(verdicts.get("imageVerdicts"))
+        note = "" if checked else "未做图像判读"
+    else:
+        checked, note = has_data, ("" if has_data else "没有 findings.json")
+    total = sum(counts[s] for s in ("high", "medium", "low", "info"))
+    status = "unchecked" if not checked else ("found" if total else "none")
+    return status, {s: counts.get(s, 0) for s in ("high", "medium", "low", "info")}, note
+
+
+def report_view(data, verdicts):
+    findings = list(data.get("findings", []))
+    vmap = {v.get("id"): v for v in verdicts.get("verdicts", []) if isinstance(v, dict)}
+    source = str(data.get("source") or "")
+    rows = []
+    for fd in findings:
+        v = vmap.get(fd.get("id"), {})
+        verdict = str(v.get("verdict") or "").strip()
+        rows.append({
+            "id": fd.get("id", ""), "type": fd.get("type", ""), "typeLabel": type_label(fd.get("type", "")),
+            "severity": fd.get("severity", "info") if fd.get("severity") in SEV_COLORS else "info",
+            "location": short_location(fd.get("location", ""), source), "explanation": fd.get("explanation", ""),
+            "pairs": stat_pairs(fd.get("stat")), "verdict": verdict, "comment": str(v.get("comment") or ""),
+            "group": GROUP_OF_TYPE.get(fd.get("type"), "stats"),
+        })
+    rows.sort(key=lambda r: (SEV_ORDER.get(r["severity"], 9), VERDICT_ORDER.get(r["verdict"], 2), r["id"]))
+    numbering = [r for r in rows if r["group"] == "numbering"]
+    main = [r for r in rows if r["group"] != "numbering"]
+    judged_ids = [r for r in rows if r["verdict"]]
+    tally = Counter(r["verdict"] if r["verdict"] in FINDING_VERDICTS else "其他" for r in judged_ids)
+    groups = []
+    for key, name, scope, _types in CHECK_GROUPS:
+        status, counts, note = _group_status(key, data, verdicts, findings)
+        groups.append({"key": key, "name": name, "scope": scope, "status": status, "counts": counts, "note": note})
+    sev_counts = data.get("severityCounts") or {}
+    return {
+        "document": os.path.basename(source) if source else "—",
+        "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "counts": {s: int(sev_counts.get(s, 0) or 0) for s in ("high", "medium", "low")},
+        "judged": bool(judged_ids),
+        "tally": {k: tally.get(k, 0) for k in FINDING_VERDICTS},
+        "unjudged": sum(1 for r in rows if not r["verdict"]),
+        "overall": str(verdicts.get("overallAssessment") or "").strip(),
+        "groups": groups,
+        "signals": [r for r in main if r["verdict"] != "可解释"],
+        "explained": [r for r in main if r["verdict"] == "可解释"],
+        "numbering": numbering,
+        "baselineSummary": baseline_summary(data),
+        "baselines": list(verdicts.get("baselineVerdicts") or []),
+        "referenceSummary": reference_summary(data, verdicts),
+        "references": list(verdicts.get("referenceVerdicts") or []),
+        "images": list(verdicts.get("imageVerdicts") or []),
+        "hasFindings": bool(data),
+    }
+
+
+def verdict_line(view):
+    """结论区第二行：判读进度。没判读时明说"以下只是脚本信号"。"""
+    if not view["judged"]:
+        return "模型尚未判读，以下只是脚本筛出的信号，不是结论。"
+    t = view["tally"]
+    text = f"判读后：确认问题 {t['确认问题']} · 需复核 {t['需复核']} · 可解释 {t['可解释']}"
+    return text + (f" · 未判读 {view['unjudged']}" if view["unjudged"] else "")
+
+
+def group_result_text(group):
+    if group["status"] == "unchecked":
+        return "未检查" + (f"（{group['note']}）" if group["note"] else "")
+    if group["status"] == "none":
+        return "未发现" + (f"（{group['note']}）" if group["note"] else "")
+    c = group["counts"]
+    parts = [f"{SEV_LABEL[s]} {c[s]}" for s in ("high", "medium", "low", "info") if c[s]]
+    return " · ".join(parts) + (f"（{group['note']}）" if group["note"] else "")
+
+
+HTML_STYLE = """
+:root{--ink:#1F2933;--muted:#6B7280;--line:#E3E7ED;--soft:#F6F7F9;--accent:#24406B;
+ --high:#C92A2A;--high-t:#FFF0F0;--medium:#D9730D;--medium-t:#FFF4E6;--low:#2F9E44;--low-t:#EBF7EE;--info:#6B7280;--info-t:#F1F3F5}
+*{box-sizing:border-box}
+html{background:#ECEFF3}
+body{margin:0;color:var(--ink);font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Segoe UI",Arial,sans-serif;font-size:14px;line-height:1.7}
+.page{max-width:960px;margin:28px auto;background:#fff;padding:36px 52px 32px;box-shadow:0 1px 2px rgba(15,23,42,.06),0 10px 30px rgba(15,23,42,.06)}
+.eyebrow{font-size:12px;color:var(--muted);letter-spacing:.04em}
+h1{font-size:23px;line-height:1.4;margin:6px 0 8px;font-weight:650;padding-bottom:12px;border-bottom:2px solid var(--accent);overflow-wrap:anywhere}
+.meta{color:var(--muted);font-size:12.5px;display:flex;flex-wrap:wrap;gap:2px 18px}
+.meta b{color:var(--ink);font-weight:500}
+.hero{display:grid;grid-template-columns:250px 1fr;margin-top:22px;border:1px solid var(--line);border-radius:6px}
+.hero .counts{padding:16px 20px;background:var(--soft);border-right:1px solid var(--line);border-radius:6px 0 0 6px}
+.hero .counts .label{font-size:12.5px;color:var(--muted)}
+.hero .nums{display:flex;gap:18px;margin-top:6px}
+.hero .nums div{text-align:left}
+.hero .nums b{display:block;font-size:34px;line-height:1.1;font-weight:700;font-variant-numeric:tabular-nums}
+.hero .nums span{font-size:12px;color:var(--muted)}
+.hero .side{padding:16px 22px}
+.verdict-line{font-weight:600;margin:0 0 8px}
+.verdict-line.pending{color:#8A4B00}
+.overall{margin:0;white-space:pre-wrap}
+.overall.empty{color:var(--muted)}
+.block{margin-top:28px}
+h2{font-size:16px;font-weight:650;margin:0 0 10px;padding-bottom:7px;border-bottom:1px solid var(--line)}
+h2 small{font-size:12px;font-weight:400;color:var(--muted);margin-left:8px}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th{text-align:left;font-size:12px;font-weight:500;color:var(--muted);padding:6px 10px;border-bottom:1px solid var(--line);background:var(--soft)}
+td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+tr{break-inside:avoid;page-break-inside:avoid}
+.tag{display:inline-block;font-size:12px;line-height:1.5;padding:1px 8px;border-radius:3px;font-weight:600;white-space:nowrap}
+.tag.high{color:var(--high);background:var(--high-t)}.tag.medium{color:var(--medium);background:var(--medium-t)}
+.tag.low{color:var(--low);background:var(--low-t)}.tag.info{color:var(--info);background:var(--info-t)}
+.groups td.result{font-weight:600}
+.groups td.result.none{color:var(--muted);font-weight:400}
+.groups td.result.unchecked{color:#9CA3AF;font-weight:400;font-style:italic}
+.groups .scope{color:var(--muted);font-size:12.5px}
+table.signals td{padding:11px 12px}
+table.signals td.what{border-left:3px solid var(--line)}
+table.signals tr.high td.what{border-left-color:var(--high)}table.signals tr.medium td.what{border-left-color:var(--medium)}
+table.signals tr.low td.what{border-left-color:var(--low)}table.signals tr.info td.what{border-left-color:#ADB5BD}
+.tname{font-weight:600;margin-top:4px}
+.loc{font-size:12.5px;color:#4B5563}
+.fid{font-size:11.5px;color:#9CA3AF}
+.kv{margin-top:6px}
+.kv span{display:inline-block;font-size:12px;background:#F1F3F5;border-radius:3px;padding:0 6px;margin:2px 4px 0 0;color:#374151}
+.kv span i{font-style:normal;color:var(--muted);margin-right:4px}
+.verdict{font-weight:650}
+.comment{font-size:13px;color:#374151;margin-top:3px}
+.minor{color:var(--muted);font-size:12px}
+.lead{margin:0 0 10px;color:#374151}
+.closing{margin-top:32px;padding-top:12px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.closing p{margin:3px 0}
+a{color:var(--accent)}
+@media (max-width:760px){.page{margin:0;padding:22px 18px;box-shadow:none}.hero{grid-template-columns:1fr}.hero .counts{border-right:0;border-bottom:1px solid var(--line)}}
+@page{size:A4;margin:14mm}
+@media print{html{background:#fff}.page{margin:0;padding:0;max-width:none;box-shadow:none}h2{break-after:avoid}
+ .tag,.kv span,th,.hero .counts{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+"""
+
+
+def _h(s):
+    return _html_escape(s).replace('"', "&quot;")
+
+
+def _html_table(head, rows, cls=""):
+    th = "".join(('<th style="width:%s">' % w if w else "<th>") + _h(t) + "</th>" for t, w in head)
+    return f"<table class=\"{cls}\"><thead><tr>{th}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+
+
+def _html_signal_row(r):
+    pairs = "".join(f"<span><i>{_h(k)}</i>{_h(v)}</span>" for k, v in r["pairs"])
+    verdict = r["verdict"] or "未判读"
+    color = VERDICT_COLORS.get(r["verdict"], VERDICT_COLORS[""])
+    return (f"<tr class=\"{r['severity']}\" id=\"{_h(r['id'])}\">"
+            f"<td class=\"what\"><span class=\"tag {r['severity']}\">{SEV_TAG[r['severity']]}</span>"
+            f"<div class=\"tname\">{_h(r['typeLabel'])}</div><div class=\"loc\">{_h(r['location'])}</div>"
+            f"<div class=\"fid\">{_h(r['id'])} · {_h(r['type'])}</div></td>"
+            f"<td>{_h(r['explanation'])}" + (f"<div class=\"kv\">{pairs}</div>" if pairs else "") + "</td>"
+            f"<td><div class=\"verdict\" style=\"color:{color}\">{_h(verdict)}</div>"
+            + (f"<div class=\"comment\">{_h(r['comment'])}</div>" if r["comment"] else "") + "</td></tr>")
+
+
+def _sev_cell(item):
+    sev = item.get("severity") if item.get("severity") in SEV_COLORS else ""
+    return f"<span class=\"tag {sev}\">{SEV_TAG[sev]}</span>" if sev else ""
+
+
+def generate_html_report(data, verdicts, out_html, template_path=None):
+    view = report_view(data, verdicts)
+    c = view["counts"]
+    nums = "".join(f"<div><b style=\"color:{SEV_COLORS[s][0] if c[s] else REPORT_MUTED}\">{c[s]}</b><span>{SEV_TAG[s]}</span></div>"
+                   for s in ("high", "medium", "low"))
+    overall = view["overall"]
+    group_rows = [
+        f"<tr><td>{_h(g['name'])}<div class=\"scope\">{_h(g['scope'])}</div></td>"
+        f"<td class=\"result {g['status']}\">{_h(group_result_text(g))}</td></tr>" for g in view["groups"]]
+    sections = []
+    sections.append("<section class=\"block\"><h2>各项检查概览<small>“未发现”是查过没有信号，“未检查”是这次没有查</small></h2>"
+                    + _html_table([("检查项", "62%"), ("结果", "")], group_rows, "groups") + "</section>")
+    signal_head = [("信号", "30%"), ("说明与数字", "44%"), ("模型判读", "")]
+    sections.append("<section class=\"block\"><h2>数据异常 + 模型判读<small>先按风险、再按判读排序</small></h2>"
+                    + (_html_table(signal_head, [_html_signal_row(r) for r in view["signals"]], "signals") if view["signals"]
+                       else "<p class=\"lead\">未检出需要复核的信号。</p>") + "</section>")
+    if view["explained"]:
+        rows = [f"<tr><td class=\"fid\">{_h(r['id'])}</td><td>{_h(r['typeLabel'])}<div class=\"minor\">{_h(r['location'])}</div></td>"
+                f"<td>{_h(r['comment'])}</td></tr>" for r in view["explained"]]
+        sections.append(f"<section class=\"block\"><h2>已判读为可解释（{len(rows)} 条）<small>可解释不等于没有问题，只是这次不需要改</small></h2>"
+                        + _html_table([("ID", "12%"), ("类型 / 位置", "38%"), ("判读说明", "")], rows) + "</section>")
+    baseline_rows = []
+    for bv in view["baselines"]:
+        source = bv.get("source") or ""
+        link = f"<div class=\"minor\"><a href=\"{_h(source)}\">{_h(source)}</a></div>" if source.startswith("http") else (
+            f"<div class=\"minor\">{_h(source)}</div>" if source else "")
+        baseline_rows.append(
+            f"<tr><td>{_h(bv.get('table', ''))}</td><td>{_h(bv.get('method', ''))}<div class=\"minor\">{_h(bv.get('ref', ''))}</div></td>"
+            f"<td>{_h(bv.get('column', ''))}</td><td>{_h(bv.get('reportedHere', ''))}</td><td>{_h(bv.get('reportedInSource', ''))}</td>"
+            f"<td><div class=\"verdict\">{_h(bv.get('verdict', ''))}</div>{_sev_cell(bv)}</td><td>{_h(bv.get('comment', ''))}{link}</td></tr>")
+    sections.append("<section class=\"block\"><h2>对比方法核查（模型对照被引原文判读）</h2>"
+                    f"<p class=\"lead\">{_h(view['baselineSummary'] or '本次未做对比方法核查。')}</p>"
+                    + (_html_table([("表", "9%"), ("方法 / 引用", "15%"), ("指标列", "11%"), ("本文所报", "10%"), ("原文", "13%"),
+                                    ("判读", "13%"), ("说明", "")], baseline_rows) if baseline_rows
+                       else "<p class=\"minor\">未核对对比方法，或模型未写入 baselineVerdicts。</p>") + "</section>")
+    reference_rows = [
+        f"<tr><td>{_h(rv.get('ref', ''))}</td><td><div class=\"verdict\">{_h(rv.get('verdict', ''))}</div>{_sev_cell(rv)}</td>"
+        f"<td class=\"minor\">{_h(rv.get('source', ''))}</td><td>{_h(rv.get('comment', ''))}</td></tr>" for rv in view["references"]]
+    sections.append("<section class=\"block\"><h2>参考文献核查（离线信号 + 模型逐条核对）</h2>"
+                    f"<p class=\"lead\">{_h(view['referenceSummary'] or '本次未做参考文献核查。')}</p>"
+                    + (_html_table([("条目", "30%"), ("判读", "18%"), ("来源", "22%"), ("说明", "")], reference_rows) if reference_rows
+                       else "<p class=\"minor\">模型未写入 referenceVerdicts（未逐条核对参考文献）。</p>") + "</section>")
+    if view["numbering"]:
+        sections.append(f"<section class=\"block\"><h2>图表编号与交叉引用<small>排版类问题，不作为诚信信号</small></h2>"
+                        + _html_table(signal_head, [_html_signal_row(r) for r in view["numbering"]], "signals") + "</section>")
+    image_rows = [
+        f"<tr><td>{_h(iv.get('file', ''))}</td><td>{_sev_cell(iv)}</td><td>{_h(iv.get('issue', ''))}</td><td>{_h(iv.get('comment', ''))}</td></tr>"
+        for iv in view["images"]]
+    sections.append("<section class=\"block\"><h2>图像取证（模型视觉判读）</h2>"
+                    + (_html_table([("图片", "24%"), ("风险", "12%"), ("问题", "24%"), ("说明", "")], image_rows) if image_rows
+                       else "<p class=\"minor\">未发现图像问题或未进行图像判读。</p>") + "</section>")
+    html = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>geng-skills 论文诚信自检报告 · {_h(view['document'])}</title>
+<style>{HTML_STYLE}</style></head><body><main class="page">
+<div class="eyebrow">geng-skills · 论文诚信自检报告</div>
+<h1>{_h(view['document'])}</h1>
+<div class="meta"><span>生成时间 <b>{_h(view['generated'])}</b></span><span>检测类型 <b>{_h(REPORT_SCOPE)}</b></span></div>
+<section class="hero">
+<div class="counts"><div class="label">脚本筛出的信号</div><div class="nums">{nums}</div></div>
+<div class="side"><p class="verdict-line{'' if view['judged'] else ' pending'}">{_h(verdict_line(view))}</p>
+<p class="overall{'' if overall else ' empty'}"><b>整体结论：</b>{_h(overall or '（模型尚未写整体结论）')}</p></div>
+</section>
+{''.join(sections)}
+<footer class="closing"><p>{_h(DISCLAIMER)}</p><p>geng-skills · 灵感来自"耿同学"的学术打假 · 开源工具</p></footer>
+</main></body></html>
+"""
+    with open(out_html, "w", encoding="utf-8") as f:
+        f.write(html)
+    return out_html
+
+
 def generate_pdf_report(data, verdicts, out_pdf):
     try:
-        from reportlab.lib.pagesizes import A4
         from reportlab.lib import colors
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.enums import TA_LEFT
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle
         from reportlab.lib.units import mm
-        from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table,
-                                        TableStyle)
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.platypus import CondPageBreak, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        from reportlab.platypus.doctemplate import LayoutError
+        from reportlab.platypus.flowables import HRFlowable
     except ImportError:
         return None
 
     font_name = register_cjk_font(pdfmetrics, TTFont)
+    number_font = "Helvetica-Bold"
+    view = report_view(data, verdicts)
+    page_w, _page_h = A4
+    doc = SimpleDocTemplate(out_pdf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+                            title="geng-skills · 论文诚信自检报告", author="geng-skills")
+    width = doc.width - 12  # the frame keeps 6 pt padding on each side
+    color = colors.HexColor
+    ink, muted, line, soft, accent = color(REPORT_INK), color(REPORT_MUTED), color(REPORT_LINE), color(REPORT_SOFT), color(REPORT_ACCENT)
+    base = ParagraphStyle("gbase", fontName=font_name, fontSize=8.8, leading=13.2, textColor=ink, alignment=TA_LEFT, wordWrap="CJK")
+    eyebrow = ParagraphStyle("geyebrow", parent=base, fontSize=7.8, leading=10, textColor=muted)
+    title = ParagraphStyle("gtitle", parent=base, fontSize=16, leading=21)
+    meta = ParagraphStyle("gmeta", parent=base, fontSize=7.8, leading=11.2, textColor=muted)
+    h2s = ParagraphStyle("gh2", parent=base, fontSize=11.5, leading=15)
+    cell = ParagraphStyle("gcell", parent=base, fontSize=8.1, leading=11.8)
+    small = ParagraphStyle("gsmall", parent=base, fontSize=7.3, leading=10.4, textColor=muted)
+    th = ParagraphStyle("gth", parent=base, fontSize=7.4, leading=9.6, textColor=muted)
+    lead = ParagraphStyle("glead", parent=cell, textColor=color("#374151"))
 
-    styles = getSampleStyleSheet()
-    base = ParagraphStyle("base", parent=styles["Normal"], fontName=font_name, fontSize=8, leading=11)
-    title = ParagraphStyle("title", parent=styles["Title"], fontName=font_name, fontSize=18)
-    h2 = ParagraphStyle("h2", parent=styles["Heading2"], fontName=font_name, fontSize=12)
+    def esc(s):
+        return _html_escape(s).replace("\n", "<br/>")
 
-    doc = SimpleDocTemplate(out_pdf, pagesize=A4, topMargin=18 * mm, bottomMargin=16 * mm,
-                            leftMargin=14 * mm, rightMargin=14 * mm)
-    story = []
-    story.append(Paragraph("geng-skills · 论文诚信自检报告", title))
-    story.append(Spacer(1, 6))
-    sev_counts = data.get("severityCounts", {})
-    meta = (f"文档：{_html_escape(data.get('source','—'))}　生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}<br/>"
-            f"检测类型：数据完整性 + 统计量与表格算术 + 参考文献核查 + 对比方法核查 + 图像取证（投稿前自检）<br/>"
-            f"风险统计：高 {sev_counts.get('high',0)}　中 {sev_counts.get('medium',0)}　"
-            f"低 {sev_counts.get('low',0)}　对比方法问题 "
-            f"{sum(1 for bv in verdicts.get('baselineVerdicts', []) if bv.get('severity') in ('high', 'medium', 'low'))}"
-            f"　参考文献问题 {sum(1 for rv in verdicts.get('referenceVerdicts', []) if rv.get('severity') in ('high', 'medium', 'low'))}"
-            f"　图像问题 {len(verdicts.get('imageVerdicts',[]))}")
-    story.append(Paragraph(meta, base))
-    story.append(Spacer(1, 8))
-    overall = verdicts.get("overallAssessment", "（待模型填写整体结论）")
-    story.append(Paragraph("整体结论", h2))
-    story.append(Paragraph(_html_escape(str(overall)), base))
-    story.append(Spacer(1, 8))
+    def p(text, style=cell):
+        return Paragraph(esc(text), style)
 
-    # 数据表
-    story.append(Paragraph("数据异常 + 模型判读", h2))
-    vmap = {v.get("id"): v for v in verdicts.get("verdicts", [])}
-    header = ["ID", "风险", "类型", "位置", "信号说明 / 统计", "模型判读"]
-    table_data = [[Paragraph(h, base) for h in header]]
-    findings_sorted = sorted(data.get("findings", []), key=lambda f: SEV_ORDER.get(f.get("severity"), 9))
-    numbering_data = [[Paragraph(h, base) for h in header]]
-    for fd in findings_sorted:
-        v = vmap.get(fd.get("id"), {})
-        stat = json.dumps(fd.get("stat", {}), ensure_ascii=False)
-        target = numbering_data if fd.get("type") in NUMBERING_TYPES else table_data
-        cells = [
-            _html_escape(fd.get("id", "")), SEV_LABEL.get(fd.get("severity"), ""),
-            _html_escape(type_label(fd.get("type", ""))) + "<br/><font size=6 color='#666'>" + _html_escape(fd.get("type", "")) + "</font>",
-            _html_escape(fd.get("location", "")),
-            _html_escape(fd.get("explanation", "")) + "<br/><font size=6 color='#666'>" + _html_escape(stat[:300]) + "</font>",
-            "<b>" + _html_escape(str(v.get("verdict", "—"))) + "</b><br/>" + _html_escape(v.get("comment", "")),
-        ]
-        target.append([Paragraph(c, base) for c in cells])
-    if len(table_data) == 1:
-        table_data.append([Paragraph("未检出数据异常信号。", base)] + [Paragraph("", base)] * 5)
-    t = Table(table_data, colWidths=[18 * mm, 10 * mm, 24 * mm, 30 * mm, 60 * mm, 40 * mm], repeatRows=1)
-    t.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]))
-    story.append(t)
-    story.append(Spacer(1, 10))
+    def tag(sev):
+        ink_hex, tint = SEV_COLORS[sev]
+        t = Table([[Paragraph(f'<font color="{ink_hex}">{SEV_TAG[sev]}</font>', ParagraphStyle("gtag", parent=cell, fontSize=7.4, leading=9.6, alignment=1))]],
+                  colWidths=[13 * mm], hAlign="LEFT")
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), color(tint)), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("ROUNDEDCORNERS", [2, 2, 2, 2])]))
+        return t
 
-    # 对比方法核查表
-    story.append(Paragraph("对比方法核查（模型对照被引原文判读）", h2))
-    bsummary = baseline_summary(data)
-    story.append(Paragraph(_html_escape(bsummary) if bsummary else "本次未做对比方法核查。", base))
-    story.append(Spacer(1, 4))
-    bdata = [[Paragraph(h, base) for _k, h in BASELINE_VERDICT_COLUMNS]]
-    bstyle = [
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]
-    sev_bg = {"high": "#fdecec", "medium": "#fff5e6", "low": "#fffbe6"}
-    for bv in verdicts.get("baselineVerdicts", []):
-        row = []
-        for k, _h in BASELINE_VERDICT_COLUMNS:
-            val = _html_escape(str(bv.get(k, "") or ""))
-            if k == "verdict":
-                val = "<b>" + val + "</b>" + (("<br/>风险：" + SEV_LABEL.get(bv.get("severity"), "")) if bv.get("severity") else "")
-            if k == "comment" and bv.get("source"):
-                val += "<br/><font size=6 color='#666'>" + _html_escape(bv["source"]) + "</font>"
-            row.append(Paragraph(val, base))
-        bdata.append(row)
-        if bv.get("severity") in sev_bg:
-            bstyle.append(("BACKGROUND", (0, len(bdata) - 1), (-1, len(bdata) - 1), colors.HexColor(sev_bg[bv["severity"]])))
-    if len(bdata) == 1:
-        bdata.append([Paragraph("未核对对比方法，或模型未写入 baselineVerdicts。", base)] + [Paragraph("", base)] * 7)
-        bstyle.append(("SPAN", (0, 1), (-1, 1)))
-    bt = Table(bdata, colWidths=[14 * mm, 24 * mm, 13 * mm, 22 * mm, 15 * mm, 28 * mm, 18 * mm, 48 * mm], repeatRows=1)
-    bt.setStyle(TableStyle(bstyle))
-    story.append(bt)
-    story.append(Spacer(1, 10))
+    def h2(text, note="", need=32 * mm):
+        extra = f'<font size="7.4" color="{REPORT_MUTED}">&nbsp;&nbsp;{esc(note)}</font>' if note else ""
+        return [CondPageBreak(need), Spacer(1, 6 * mm), Paragraph(esc(text) + extra, h2s),
+                HRFlowable(width="100%", thickness=0.6, color=line, spaceBefore=3, spaceAfter=5)]
 
-    # 参考文献核查表
-    story.append(Paragraph("参考文献核查（离线信号 + 模型逐条核对）", h2))
-    rsummary = reference_summary(data, verdicts)
-    story.append(Paragraph(_html_escape(rsummary) if rsummary else "本次未做参考文献核查。", base))
-    story.append(Spacer(1, 4))
-    rdata = [[Paragraph(h, base) for _k, h in REFERENCE_VERDICT_COLUMNS]]
-    rstyle = [
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]
-    for rv in verdicts.get("referenceVerdicts", []):
-        row = []
-        for k, _h in REFERENCE_VERDICT_COLUMNS:
-            val = _html_escape(str(rv.get(k, "") or ""))
-            if k == "verdict":
-                val = "<b>" + val + "</b>" + (("<br/>风险：" + SEV_LABEL.get(rv.get("severity"), "")) if rv.get("severity") else "")
-            if k == "source":
-                val = "<font size=6>" + val + "</font>"
-            row.append(Paragraph(val, base))
-        rdata.append(row)
-        if rv.get("severity") in sev_bg:
-            rstyle.append(("BACKGROUND", (0, len(rdata) - 1), (-1, len(rdata) - 1), colors.HexColor(sev_bg[rv["severity"]])))
-    if len(rdata) == 1:
-        rdata.append([Paragraph("模型未写入 referenceVerdicts（未逐条核对参考文献）。", base)] + [Paragraph("", base)] * 3)
-        rstyle.append(("SPAN", (0, 1), (-1, 1)))
-    rt = Table(rdata, colWidths=[62 * mm, 26 * mm, 40 * mm, 54 * mm], repeatRows=1)
-    rt.setStyle(TableStyle(rstyle))
-    story.append(rt)
-    story.append(Spacer(1, 10))
+    split_rows = [0]  # keep table rows whole; fall back to splitting a row only if one is taller than a page
 
-    # 图表编号
-    story.append(Paragraph("图表编号与交叉引用（排版类问题，不作为诚信信号）", h2))
-    if len(numbering_data) == 1:
-        numbering_data.append([Paragraph("未发现图表编号或交叉引用问题。", base)] + [Paragraph("", base)] * 5)
-    nt = Table(numbering_data, colWidths=[18 * mm, 10 * mm, 24 * mm, 30 * mm, 60 * mm, 40 * mm], repeatRows=1)
-    nt.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]))
-    story.append(nt)
-    story.append(Spacer(1, 10))
+    def grid(head, rows, fractions, edges=None):
+        table = LongTable([[p(h, th) for h in head]] + rows, colWidths=[width * f for f in fractions], repeatRows=1, hAlign="LEFT",
+                          splitInRow=split_rows[0])
+        cmds = [("BACKGROUND", (0, 0), (-1, 0), soft), ("LINEBELOW", (0, 0), (-1, -1), 0.5, line), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]
+        for index, edge in enumerate(edges or [], start=1):
+            if edge:
+                cmds.append(("LINEBEFORE", (0, index), (0, index), 2.4, color(edge)))
+        table.setStyle(TableStyle(cmds))
+        return table
 
-    # 图像表
-    story.append(Paragraph("图像取证（模型视觉判读）", h2))
-    iheader = ["图片", "风险", "问题", "说明"]
-    idata = [[Paragraph(h, base) for h in iheader]]
-    for iv in verdicts.get("imageVerdicts", []):
-        idata.append([Paragraph(_html_escape(str(iv.get(k, ""))), base)
-                      for k in ("file",)] +
-                     [Paragraph(SEV_LABEL.get(iv.get("severity", "info"), ""), base),
-                      Paragraph(_html_escape(iv.get("issue", "")), base),
-                      Paragraph(_html_escape(iv.get("comment", "")), base)])
-    if len(idata) == 1:
-        idata.append([Paragraph("未发现图像问题或未进行图像判读。", base)] + [Paragraph("", base)] * 3)
-    it = Table(idata, colWidths=[40 * mm, 12 * mm, 50 * mm, 80 * mm], repeatRows=1)
-    it.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d0d4da")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef0f3")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]))
-    story.append(it)
-    story.append(Spacer(1, 12))
-    story.append(Paragraph(
-        "本报告为投稿前科研诚信【自检】参考，不构成造假结论，亦不对应任何官方检测系统。"
-        "geng-skills · 灵感来自“耿同学”的学术打假 · 开源工具", base))
+    def signal_rows(rows):
+        out, edges = [], []
+        for r in rows:
+            what = [tag(r["severity"]), Spacer(1, 2.5), p(r["typeLabel"]), p(r["location"], ParagraphStyle("gloc", parent=small, textColor=color("#4B5563"))),
+                    p(f"{r['id']} · {r['type']}", ParagraphStyle("gid", parent=small, fontSize=6.6, textColor=color("#9CA3AF")))]
+            body = [p(r["explanation"])]
+            if r["pairs"]:
+                body += [Spacer(1, 2), Paragraph("&nbsp;&nbsp;·&nbsp;&nbsp;".join(f'<font color="{REPORT_MUTED}">{esc(k)}</font> {esc(v)}' for k, v in r["pairs"]), small)]
+            vcolor = VERDICT_COLORS.get(r["verdict"], VERDICT_COLORS[""])
+            judge = [Paragraph(f'<font color="{vcolor}">{esc(r["verdict"] or "未判读")}</font>', ParagraphStyle("gv", parent=cell, fontSize=8.6))]
+            if r["comment"]:
+                judge.append(p(r["comment"], ParagraphStyle("gcm", parent=cell, textColor=color("#374151"))))
+            out.append([what, body, judge])
+            edges.append(SEV_COLORS[r["severity"]][0])
+        return out, edges
 
-    def footer(canvas, d):
-        canvas.saveState()
-        canvas.setFont(font_name, 7)
-        canvas.drawRightString(A4[0] - 14 * mm, 10 * mm, f"第 {d.page} 页")
-        canvas.restoreState()
+    def make_story():
+        story = [p("geng-skills · 论文诚信自检报告", eyebrow), Spacer(1, 1.5 * mm), p(view["document"], title),
+                 HRFlowable(width="100%", thickness=1.3, color=accent, spaceBefore=3, spaceAfter=4),
+                 Paragraph(f'生成时间 <font color="{REPORT_INK}">{esc(view["generated"])}</font>&nbsp;&nbsp;&nbsp;&nbsp;'
+                           f'检测类型 <font color="{REPORT_INK}">{esc(REPORT_SCOPE)}</font>', meta)]
+        c = view["counts"]
+        nums = Table([[Paragraph(f'<font name="{number_font}" size="22" color="{SEV_COLORS[s][0] if c[s] else REPORT_MUTED}">{c[s]}</font>',
+                                 ParagraphStyle("gnum", parent=base, leading=25)) for s in ("high", "medium", "low")],
+                      [p(SEV_TAG[s], small) for s in ("high", "medium", "low")]], colWidths=[17 * mm] * 3, hAlign="LEFT")
+        nums.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        left = [p("脚本筛出的信号", small), Spacer(1, 2 * mm), nums]
+        vline_color = REPORT_INK if view["judged"] else "#8A4B00"
+        right = [Paragraph(f'<font color="{vline_color}">{esc(verdict_line(view))}</font>', ParagraphStyle("gvl", parent=cell, fontSize=9.2, leading=13)),
+                 Spacer(1, 2 * mm),
+                 Paragraph(f'<font color="{REPORT_MUTED}">整体结论：</font>' + esc(view["overall"] or "（模型尚未写整体结论）"), cell)]
+        hero = Table([[left, right]], colWidths=[60 * mm, width - 60 * mm])
+        hero.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, line), ("LINEAFTER", (0, 0), (0, 0), 0.6, line), ("BACKGROUND", (0, 0), (0, 0), soft),
+                                  ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 10)]))
+        story += [Spacer(1, 5 * mm), hero]
 
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+        story += h2("各项检查概览", "“未发现”是查过没有信号，“未检查”是这次没有查")
+        group_rows = []
+        for g in view["groups"]:
+            result_color = {"found": REPORT_INK, "none": REPORT_MUTED, "unchecked": "#9CA3AF"}[g["status"]]
+            group_rows.append([[p(g["name"]), p(g["scope"], small)],
+                               Paragraph(f'<font color="{result_color}">{esc(group_result_text(g))}</font>', cell)])
+        story.append(grid(["检查项", "结果"], group_rows, [0.62, 0.38]))
+
+        story += h2("数据异常 + 模型判读", "先按风险、再按判读排序")
+        if view["signals"]:
+            rows, edges = signal_rows(view["signals"])
+            story.append(grid(["信号", "说明与数字", "模型判读"], rows, [0.3, 0.44, 0.26], edges))
+        else:
+            story.append(p("未检出需要复核的信号。", lead))
+        if view["explained"]:
+            story += h2(f"已判读为可解释（{len(view['explained'])} 条）", "可解释不等于没有问题，只是这次不需要改")
+            story.append(grid(["ID", "类型 / 位置", "判读说明"],
+                              [[p(r["id"], small), [p(r["typeLabel"]), p(r["location"], small)], p(r["comment"])] for r in view["explained"]],
+                              [0.12, 0.38, 0.5]))
+
+        story += h2("对比方法核查（模型对照被引原文判读）")
+        story.append(p(view["baselineSummary"] or "本次未做对比方法核查。", lead))
+        if view["baselines"]:
+            rows, edges = [], []
+            for bv in view["baselines"]:
+                sev = bv.get("severity") if bv.get("severity") in SEV_COLORS else ""
+                judge = [p(bv.get("verdict", ""))] + ([tag(sev)] if sev else [])
+                note = [p(bv.get("comment", ""))] + ([p(bv.get("source", ""), small)] if bv.get("source") else [])
+                rows.append([p(bv.get("table", "")), [p(bv.get("method", "")), p(bv.get("ref", ""), small)], p(bv.get("column", "")),
+                             p(bv.get("reportedHere", "")), p(bv.get("reportedInSource", "")), judge, note])
+                edges.append(SEV_COLORS[sev][0] if sev else "")
+            story += [Spacer(1, 2 * mm), grid(["表", "方法 / 引用", "指标列", "本文所报", "原文", "判读", "说明"], rows,
+                                              [0.09, 0.15, 0.11, 0.1, 0.13, 0.13, 0.29], edges)]
+        else:
+            story.append(p("未核对对比方法，或模型未写入 baselineVerdicts。", small))
+
+        story += h2("参考文献核查（离线信号 + 模型逐条核对）")
+        story.append(p(view["referenceSummary"] or "本次未做参考文献核查。", lead))
+        if view["references"]:
+            rows, edges = [], []
+            for rv in view["references"]:
+                sev = rv.get("severity") if rv.get("severity") in SEV_COLORS else ""
+                rows.append([p(rv.get("ref", "")), [p(rv.get("verdict", ""))] + ([tag(sev)] if sev else []), p(rv.get("source", ""), small), p(rv.get("comment", ""))])
+                edges.append(SEV_COLORS[sev][0] if sev else "")
+            story += [Spacer(1, 2 * mm), grid(["条目", "判读", "来源", "说明"], rows, [0.3, 0.18, 0.22, 0.3], edges)]
+        else:
+            story.append(p("模型未写入 referenceVerdicts（未逐条核对参考文献）。", small))
+
+        if view["numbering"]:
+            story += h2("图表编号与交叉引用", "排版类问题，不作为诚信信号")
+            rows, edges = signal_rows(view["numbering"])
+            story.append(grid(["信号", "说明与数字", "模型判读"], rows, [0.3, 0.44, 0.26], edges))
+
+        story += h2("图像取证（模型视觉判读）")
+        if view["images"]:
+            rows = [[p(iv.get("file", "")), tag(iv.get("severity")) if iv.get("severity") in SEV_COLORS else p(""), p(iv.get("issue", "")), p(iv.get("comment", ""))]
+                    for iv in view["images"]]
+            story.append(grid(["图片", "风险", "问题", "说明"], rows, [0.24, 0.12, 0.24, 0.4]))
+        else:
+            story.append(p("未发现图像问题或未进行图像判读。", small))
+
+        story += h2("说明", need=20 * mm)
+        story += [p(DISCLAIMER, small), p('geng-skills · 灵感来自"耿同学"的学术打假 · 开源工具', small)]
+        return story
+
+    document = view["document"]
+    short = document if len(document) <= 40 else document[:39] + "…"
+
+    def draw_page(canvas_obj, doc_obj):
+        canvas_obj.saveState()
+        left_x, right_x, y = doc_obj.leftMargin + 6, page_w - doc_obj.rightMargin - 6, 10 * mm
+        canvas_obj.setStrokeColor(line)
+        canvas_obj.setLineWidth(0.5)
+        canvas_obj.line(left_x, y + 4.5, right_x, y + 4.5)
+        canvas_obj.setFont(font_name, 7.2)
+        canvas_obj.setFillColor(muted)
+        canvas_obj.drawString(left_x, y - 1, f"geng-skills · 论文诚信自检报告 · {short}")
+        canvas_obj.drawRightString(right_x, y - 1, f"第 {doc_obj.page} 页")
+        canvas_obj.restoreState()
+
+    try:
+        doc.build(make_story(), onFirstPage=draw_page, onLaterPages=draw_page)
+    except LayoutError:
+        split_rows[0] = 1
+        doc = SimpleDocTemplate(out_pdf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+                                title="geng-skills · 论文诚信自检报告", author="geng-skills")
+        doc.build(make_story(), onFirstPage=draw_page, onLaterPages=draw_page)
     return out_pdf
 
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
 
 def cmd_data(args):
     if args.verify_refs:
@@ -2285,6 +2549,43 @@ def cmd_sprite(args):
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def annotation_source(args, data):
+    """批注版要用的原文 DOCX：--input，否则按 findings.json 里的文件名在当前目录和 findings 所在目录找。"""
+    if args.input:
+        return args.input if os.path.isfile(args.input) else None
+    name = str(data.get("source") or "")
+    if not name.lower().endswith(".docx"):
+        return None
+    for candidate in (name, os.path.join(os.path.dirname(os.path.abspath(args.findings or ".")), name)):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def write_annotated_copy(args, data, verdicts):
+    if args.no_annotate or not data.get("findings"):
+        return None
+    source = annotation_source(args, data)
+    if not source:
+        if str(data.get("source") or "").lower().endswith(".docx") or args.input:
+            print("[report] 没找到原文 DOCX，未生成批注版（加 --input 原文.docx）")
+        return None
+    if not source.lower().endswith(".docx"):
+        return None
+    out = os.path.join(os.path.dirname(os.path.abspath(args.out)), docx_comments.comments_name(source))
+    result = docx_comments.annotate_docx(source, data, verdicts, out, type_label=type_label, sev_label=SEV_LABEL, stat_pairs=stat_pairs)
+    if result.get("error"):
+        print(f"[report] 未生成批注版：{result['error']}")
+        return result
+    line = f"[report] 批注版 Word -> {result['path']}（批注 {result['comments']} 条"
+    if result["explained"]:
+        line += f"；判读为可解释的 {result['explained']} 条不批注"
+    if result["unplaced"]:
+        line += f"；未能定位 {len(result['unplaced'])} 条：{'、'.join(result['unplaced'][:8])}"
+    print(line + "）")
+    return result
+
+
 def cmd_report(args):
     data, verdicts = build_report_model(args.findings, args.verdicts)
     out = args.out
@@ -2292,14 +2593,14 @@ def cmd_report(args):
         pdf = generate_pdf_report(data, verdicts, out)
         if pdf:
             print(f"[report] PDF 已生成 -> {pdf}")
-            return
-        # 降级
-        html_out = os.path.splitext(out)[0] + ".html"
-        generate_html_report(data, verdicts, html_out, args.template)
-        print(f"[report] 未安装 reportlab，已降级生成 HTML -> {html_out}")
+        else:  # 降级
+            html_out = os.path.splitext(out)[0] + ".html"
+            generate_html_report(data, verdicts, html_out, args.template)
+            print(f"[report] 未安装 reportlab，已降级生成 HTML -> {html_out}")
     else:
         generate_html_report(data, verdicts, out, args.template)
         print(f"[report] HTML 已生成 -> {out}")
+    write_annotated_copy(args, data, verdicts)
 
 
 def main():
@@ -2361,6 +2662,8 @@ def main():
     p.add_argument("--verdicts", help="模型判读结果 verdicts.json")
     p.add_argument("--out", default="report.pdf")
     p.add_argument("--template", help="HTML 模板（可选）")
+    p.add_argument("--input", help="原文 .docx：用来写批注版 Word（默认按 findings.json 里的文件名找）")
+    p.add_argument("--no-annotate", action="store_true", help="不写批注版 Word（<原文件名>.geng-comments.docx）")
     p.set_defaults(func=cmd_report)
 
     args = ap.parse_args()
