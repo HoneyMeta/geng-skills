@@ -14,7 +14,7 @@ description: >-
   代码链接是否失效（可选联网取回原文）；以及图片的复制重用（含旋转/镜像/缩放后的近重复）、拼接、
   克隆/涂抹等痕迹——最终导出 PDF 报告。
   灵感来自"耿同学"的学术打假方法。当用户要检查论文数据/图片/对比实验是否有造假或虚报风险、做投稿前诚信自查、
-  或要生成数据完整性/图像取证报告时使用。
+  要生成数据完整性/图像取证报告，或改完论文后想和上次的自检结果对比时使用。
 license: MIT
 compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺寸/拼版/近重复检测）、reportlab（PDF 报告）、python-docx 1.2+（Word 批注版副本）、PyMuPDF（PDF 矢量图预览、被引论文 PDF 转文本）均为可选；--verify-refs 需要联网访问 api.crossref.org；--fetch-baselines 需要联网访问 export.arxiv.org / arxiv.org、api.openalex.org、api.crossref.org、api.github.com 及文中的代码/数据链接。两者都必须先征得用户同意。
 ---
@@ -27,9 +27,10 @@ compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺�
 
 ## 适用场景
 
-- 用户给出 `.docx` / `.tex` 文件或 LaTeX 工程目录，想检查数据/图片是否有造假风险。
+- 用户给出 `.docx` / `.doc` / `.wps` / `.tex` 文件或 LaTeX 工程目录，想检查数据/图片是否有造假风险。
 - 用户想在投稿/送审前做一次科研诚信自查。
 - 用户想要一份数据完整性 + 图像取证的 PDF 报告。
+- 用户按上次的报告改完了论文，想知道哪些问题没了、哪些还在（v1.10：见步骤 5）。
 - 用户想确认对比实验里引用的基线数值是否与原文一致、有没有虚报（v1.4：对比方法核查）。
 - 用户想确认参考文献是否真实存在、题录是否正确，或检查临床/社科论文里两组比较表的数字算不算得上（v1.5）。
 - 用户想检查回归表的星号、OR/HR 的置信区间、相关矩阵、效应量是否和数字对得上（v1.6）。
@@ -59,6 +60,9 @@ pip install -r requirements.txt   # Pillow（图片尺寸/拼版）、reportlab�
 ```
 python scripts/geng_check.py data --input <paper.docx|paper.tex|latex_dir> --out findings.json
 ```
+`.doc` / `.wps` / `.rtf` / `.odt`（v1.10）直接传给 `--input` 即可：脚本用电脑上的 Word、WPS 或 LibreOffice 把副本转成
+`<原文件名>.converted.docx`，写在 `--out` 所在目录（可能要一两分钟），原文件不动。转换失败时把提示转告用户，请用户另存为 `.docx`；不要自己改用别的工具转换。
+
 产出 `findings.json`，每条 finding 含 `type / severity / location / stat / explanation`。
 LaTeX 多文件工程请直接把**主 .tex** 传给 `--input`（会自动展开 `\input` / `\include`）；
 传目录时若发现多个含 `\documentclass` 的文件（旧版/备份稿），脚本会告警——它们会互相造成"重复数据"误报。
@@ -313,6 +317,23 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 没装时报告照常生成，终端会提示未生成批注版。把两个文件都交给用户：报告看全貌，批注版在 Word 里逐条改。
 **判读要先写完再生成报告**：没写 verdicts.json 时报告开头会写"模型尚未判读，以下只是脚本筛出的信号"，批注也会注明"尚未判读"。
 
+### 步骤 5 · 改完再查（v1.10）
+用户改完论文、手里有上次的 `findings.json`（最好还有 `verdicts.json`）时：
+```
+python scripts/geng_check.py data --input <修改稿> --out findings2.json --previous findings.json --previous-verdicts verdicts.json
+```
+输出文件用新名字，不要覆盖上次的。上次用过 `--verify-refs`、`--fetch-baselines`、`--data-file` 的，这次也要加（联网的仍须先征得同意），
+否则那几类信号只能列为"本次没查"。每条 finding 带 `previous.status`：
+- `same`：没变（或只是表号、条目号移动了）。有上次判读的自动沿用，**不用重写**；要改判时在新的 verdicts 里写这一条即可。
+- `changed`：同一处的数字变了。`previous` 里有上次的数字和判读，请重新判读：是改对了一部分，还是改出了新问题。
+- `new`：新出现。先看是不是修改引入的。
+
+然后写一份**新的** `verdicts2.json`（`id` 对应 `findings2.json`；上次的 verdicts.json 编号对不上，直接传给 `report` 会被忽略），只写还没有判读的
+和要改判的信号，加上这次的 `overallAssessment`。参考文献、对比方法、图片的判读不会自动沿用：仍然成立的，从上次的文件里抄过来。
+最后照步骤 4 用 `findings2.json` 和 `verdicts2.json` 生成报告，里面会多一节"和上次相比"。
+`recheck.resolved` 是不再出现的信号。**不要直接说"已改正"**：逐条看修改稿的对应位置，分清是数字按原始数据改对了，还是那句话、那张表被删了，
+或换了写法让脚本读不到；后两种要告诉用户问题并没有解决。只改数字去凑检验、没有原始数据支持的，也要指出来。
+
 ## 严重度判读尺度（建议）
 
 - **high**：跨样本重复数据块/重复行（≥3 个数值，行标签不同；原始数据里含小数的重复行）、末位数字极端偏斜（p<1e-6）、已确认是整数数据的 GRIM/GRIMMER 不一致、SPRITE-lite 标准差不可能、
@@ -352,4 +373,5 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 - 对比方法核查只覆盖能对应到参考文献的基线。付费墙论文、扫描版 PDF、数字只出现在图里的结果，脚本核对不了，要靠你检索或请作者核对；
   排行榜（Papers with Code 等）的数字可能与论文不同，以论文原文为准并注明版本；PDF 抽出的文本会丢表格结构，"原文同一行"只是近似；
   方法名换了叫法时可能漏检或误报"原文中没有该方法名"；多数中文期刊没有开放全文。
+- "和上次相比"（步骤 5）只比较两次脚本信号，不判断改得对不对；两次用的版本不同时，增减也可能来自规则变化（`recheck.notes`）。
 - 所有"造假"判断都需人工/模型确认；本工具只提供线索与报告。

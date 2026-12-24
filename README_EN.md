@@ -22,13 +22,14 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.9: a report you can read, and the signals marked in your Word file.** The report was redesigned: it opens
-> with the number of high, medium and low signals and the review progress (confirmed · needs review · explained)
-> instead of a score; each of the seven check groups says whether it found nothing or was not run; numbers are written
-> out instead of raw JSON; signals the model judged explainable move to a short table at the end. For a Word paper
-> geng-skills also writes an **annotated copy** (`paper.geng-comments.docx`) with each signal as a comment on its cell,
-> sentence, caption or reference entry; the original file is not touched (needs python-docx 1.2+). ANOVA tables that
-> list only effect rows, without an error row, now get MS = SS/df checked. [See the sample →](#-sample-report)
+> **New in v1.10: check the revised paper against last time.** Give your AI assistant the revised paper and the last result: the
+> report gains a section that lists which signals are gone, still there, changed in their numbers, or new. Unchanged
+> signals keep their earlier verdict, so only the changed and new ones need judging. Checks that did not run this time
+> (offline, or no raw data) are listed separately and never count as solved. `.doc`, `.wps`, `.rtf` and `.odt` papers can now be
+> checked directly: a copy is converted with the Word, WPS or LibreOffice on the computer, and the original is not touched.
+> [How to use it →](#-install-and-use)
+>
+> v1.9: a redesigned report with signal counts and review progress, and an annotated Word copy with each signal as a comment.
 >
 > v1.8: fewer false alarms on clinical and experimental tables. Measured on 88 published open-access
 > papers, the number with a high-risk signal fell from 49 to 11, and with a high or medium one from 72 to 48; in the 22
@@ -45,7 +46,7 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 > meant for authors checking their own work, never for hiding misconduct.
 
 geng-skills is a pre-submission research-integrity **self-check** skill for AI assistants (Claude Code, Codex,
-OpenCode, Cursor, GitHub Copilot…). It reads LaTeX (`.tex` or a project folder) and Word (`.docx`) papers and
+OpenCode, Cursor, GitHub Copilot…). It reads LaTeX (`.tex` or a project folder) and Word (`.docx`, `.doc`, also `.wps`, `.rtf`, `.odt`) papers and
 produces a PDF report. Deterministic scripts flag candidate problems; the AI model reviews each one (including
 looking at the images) and writes the verdicts. Nothing in the report is a finding of misconduct.
 
@@ -73,6 +74,10 @@ Install by telling your AI assistant:
 Then: **"Use geng-skills to check my paper for data and image integrity problems"** (add "and verify the
 references online" to let the AI look up the references itself and, with `--verify-refs`, query Crossref, "and check the compared methods against their original papers
 online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to check the data file too).
+After revising: **"Use geng-skills to check the revised paper v2.docx again and compare it with the last result"**. A signal that
+is gone only means the script no longer finds it; make sure the number was corrected against the raw data. By hand:
+`geng_check.py data --input v2.docx --out findings2.json --previous findings.json --previous-verdicts verdicts.json`.
+
 Optional dependencies: `pip install -r requirements.txt` (Pillow, reportlab, python-docx for the annotated Word copy,
 PyMuPDF). For a `.docx` paper the report step also writes `<name>.geng-comments.docx`, a copy with every signal as a
 Word comment; `--no-annotate` turns it off.
@@ -177,7 +182,9 @@ well-formatted reference to a work that does not exist, which is what the AI's o
 covers works registered with Crossref, so "not found" means "check by hand", not "does not exist". Baseline
 verification only covers baselines that cite a reference; paywalled papers, scanned PDFs and numbers shown only
 in figures cannot be checked by the script, and text extracted from PDFs loses table structure, so a "differs
-from source" signal always needs a look at the original.
+from source" signal always needs a look at the original. The comparison with the last check compares script signals
+only and does not judge whether a correction is right. Old formats need Word, WPS or LibreOffice on the computer; the
+WPS conversion has not been tried on a computer with WPS yet.
 
 ## 📄 License
 

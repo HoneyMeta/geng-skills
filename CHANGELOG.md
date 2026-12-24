@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.10.0 (2026-12-23)
+
+Check a revised paper against the last self-check, and read `.doc` / `.wps` / `.rtf` / `.odt`. The checks themselves are
+unchanged: the same paper gives the same signals as 1.9.0.
+
+- Re-check: `data --previous <old findings.json> [--previous-verdicts <old verdicts.json>]` (`scripts/recheck.py`, new). Every
+  finding gets `previous.status`:
+  - `same`: type, place and numbers unchanged, or only the table, figure or entry number moved (`movedFrom`); the old
+    verdict is carried over and marked "沿用上次" in the report;
+  - `changed`: the same problem at the same place with other numbers; it needs a new verdict, and the report shows the
+    old numbers and the old verdict;
+  - `new`.
+  Findings that are gone are listed in `recheck.resolved` with their old verdict. The report and the terminal say that this
+  only means the script no longer finds them: the author still has to confirm that the numbers were corrected
+  against the raw data. Findings of a check that did not run this time (`--verify-refs`, `--fetch-baselines` or
+  `--data-file` left out) go to `recheck.notRechecked` and never count as gone.
+- Report: a "和上次相比" section (gone, still there, changed, new, not checked this time) and a tag on every signal; the Word
+  comments of new and changed signals say so. A report without `--previous` looks as before.
+- `report` notices when it is given last time's `verdicts.json`: its ids belong to the old findings, so only the
+  carried verdicts are used. Verdicts on references, compared methods and images are not carried over automatically.
+- `findings.json` has `toolVersion`; a comparison across versions says that the rules may have changed as well.
+- Old formats: `data`, `images` and `report --input` accept `.doc`, `.wps`, `.rtf` and `.odt` (`scripts/legacy_doc.py`, new,
+  standard library only). A temporary copy is converted, with macros disabled, by the Microsoft Word, WPS or LibreOffice on
+  the computer to `<name>.converted.docx` in the output folder; the original is never opened. macOS's `textutil` is not
+  used, because it turns tables into paragraphs and the table checks would silently find nothing. Damaged and
+  company-encrypted files are refused with an explanation. The WPS conversion has not been tried on a computer with WPS yet.
+- User-Agent `geng-skills/1.10`.
+
 ## 1.9.0 (2026-12-20)
 
 A report that reads like a report, the signals marked in the Word file, and one more ANOVA check.

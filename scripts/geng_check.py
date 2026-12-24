@@ -18,7 +18,9 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
           v1.4 起还做对比方法核查：对比表加粗/指标自洽/提升幅度，写出 baselines.json 档案，
           加 --fetch-baselines 时联网取回被引对比方法的原文并核对数值；
           v1.5 起还做参考文献离线核查（年份/页码/DOI/arXiv/作者–年份引用，写出 references.json 档案）、
-          表格算术（例数与百分比、合计、平均、分组人数）、两组汇总表的 t/χ² 重算、图表编号与交叉引用）
+          表格算术（例数与百分比、合计、平均、分组人数）、两组汇总表的 t/χ² 重算、图表编号与交叉引用；
+          v1.10 起可以改完再查：--previous 上次的 findings.json [--previous-verdicts 上次的 verdicts.json]，
+          .doc / .wps / .rtf / .odt 先用本机的 Word、WPS 或 LibreOffice 转成 .docx 再查）
   images  从 .docx / .tex / 目录抽取所有图片 + 生成清单 manifest.json（可选缩略图拼版）
   grim    GRIM 自洽检验：给定 均值/样本量/小数位（可选题目数），判断报告均值在数学上是否可能
   sprite  SPRITE-lite：给定 均值/标准差/样本量/取值上下界，判断报告标准差在数学上是否可能
@@ -52,6 +54,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SCHEMA_VERSION = 1
+TOOL_VERSION = "1.10.0"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
@@ -60,8 +63,10 @@ if _SCRIPT_DIR not in sys.path:
 import baseline_check  # noqa: E402
 import consistency_check  # noqa: E402
 import docx_comments  # noqa: E402
+import legacy_doc  # noqa: E402
 import numbering_check  # noqa: E402
 import rawdata_check  # noqa: E402
+import recheck  # noqa: E402
 import reference_audit  # noqa: E402
 import refs_check  # noqa: E402
 import interval_check  # noqa: E402
@@ -455,7 +460,7 @@ def load_source(input_path):
     if ext in (".tex", ".txt"):
         full_text, tables = read_latex(input_path)
         return full_text, tables, os.path.basename(input_path)
-    raise SystemExit(f"不支持的输入类型: {input_path}（支持 .docx / .tex / 目录）")
+    raise SystemExit(f"不支持的输入类型: {input_path}（支持 .docx / .doc / .wps / .rtf / .odt / .tex / 目录）")
 
 
 # ---------------------------------------------------------------------------
@@ -1046,6 +1051,7 @@ def run_data_forensics(full_text, tables, source_label):
     summary = Counter(fd["severity"] for fd in findings)
     return {
         "schemaVersion": SCHEMA_VERSION,
+        "toolVersion": TOOL_VERSION,
         "kind": "data",
         "source": source_label,
         "generatedAt": datetime.now().isoformat(timespec="seconds"),
@@ -2025,7 +2031,35 @@ def _group_status(key, data, verdicts, findings):
     return status, {s: counts.get(s, 0) for s in ("high", "medium", "low", "info")}, note
 
 
+def resolved_severity(items):
+    counts = Counter(item.get("severity") for item in items)
+    return " · ".join(f"{SEV_LABEL[s]} {counts[s]}" for s in ("high", "medium", "low", "info") if counts[s])
+
+
+def recheck_view(data):
+    """报告"和上次相比"一节；没有 --previous 时是 None。"""
+    info = data.get("recheck")
+    if not info:
+        return None
+
+    def row(item):
+        return {"id": item.get("id", ""), "typeLabel": type_label(item.get("type", "")), "location": item.get("location", ""),
+                "severity": item.get("severity") if item.get("severity") in SEV_COLORS else "info",
+                "explanation": item.get("explanation", ""), "verdict": item.get("verdict", ""), "comment": item.get("comment", ""),
+                "reason": item.get("reason", "")}
+
+    resolved = sorted((row(item) for item in info.get("resolved") or []), key=lambda r: (SEV_ORDER.get(r["severity"], 9), r["id"]))
+    return {"summary": recheck.summary_text(info), "resolved": resolved, "resolvedSeverity": resolved_severity(resolved),
+            "notRechecked": [row(item) for item in info.get("notRechecked") or []],
+            "previous": info.get("previousSource") or "", "previousDate": str(info.get("previousGeneratedAt") or "")[:10],
+            "notes": [recheck.NOTE] + list(info.get("notes") or [])}
+
+
+CHANGE_TAGS = {"new": "新出现", "changed": "数字变了", "same": "仍在"}
+
+
 def report_view(data, verdicts):
+    verdicts = recheck.with_carried(data, verdicts)
     findings = list(data.get("findings", []))
     vmap = {v.get("id"): v for v in verdicts.get("verdicts", []) if isinstance(v, dict)}
     source = str(data.get("source") or "")
@@ -2038,6 +2072,7 @@ def report_view(data, verdicts):
             "severity": fd.get("severity", "info") if fd.get("severity") in SEV_COLORS else "info",
             "location": short_location(fd.get("location", ""), source), "explanation": fd.get("explanation", ""),
             "pairs": stat_pairs(fd.get("stat")), "verdict": verdict, "comment": str(v.get("comment") or ""),
+            "carried": bool(v.get("carried")), "change": change_tag(fd), "before": change_before(fd),
             "group": GROUP_OF_TYPE.get(fd.get("type"), "stats"),
         })
     rows.sort(key=lambda r: (SEV_ORDER.get(r["severity"], 9), VERDICT_ORDER.get(r["verdict"], 2), r["id"]))
@@ -2051,7 +2086,10 @@ def report_view(data, verdicts):
         groups.append({"key": key, "name": name, "scope": scope, "status": status, "counts": counts, "note": note})
     sev_counts = data.get("severityCounts") or {}
     return {
-        "document": os.path.basename(source) if source else "—",
+        "document": (data.get("convertedFrom") or {}).get("name") or (os.path.basename(source) if source else "—"),
+        "converter": (data.get("convertedFrom") or {}).get("converter") or "",
+        "recheck": recheck_view(data),
+        "carried": sum(1 for r in rows if r["carried"]),
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "counts": {s: int(sev_counts.get(s, 0) or 0) for s in ("high", "medium", "low")},
         "judged": bool(judged_ids),
@@ -2071,12 +2109,30 @@ def report_view(data, verdicts):
     }
 
 
+def change_tag(finding):
+    return CHANGE_TAGS.get((finding.get("previous") or {}).get("status"), "")
+
+
+def change_before(finding):
+    """数字变了的信号：上次的关键数字和判读。"""
+    old = finding.get("previous") or {}
+    if old.get("status") != "changed":
+        return ""
+    now = dict(stat_pairs(finding.get("stat"), limit=50))
+    pairs = [(k, v) for k, v in stat_pairs(old.get("stat"), limit=50) if now.get(k) != v][:3]
+    bits = [" · ".join(f"{k} {v}" for k, v in pairs)] if pairs else []
+    if old.get("verdict"):
+        bits.append(f"判读 {old['verdict']}")
+    return "上次：" + "；".join(bits) if bits else ""
+
+
 def verdict_line(view):
     """结论区第二行：判读进度。没判读时明说"以下只是脚本信号"。"""
     if not view["judged"]:
         return "模型尚未判读，以下只是脚本筛出的信号，不是结论。"
     t = view["tally"]
     text = f"判读后：确认问题 {t['确认问题']} · 需复核 {t['需复核']} · 可解释 {t['可解释']}"
+    text += f"（其中 {view['carried']} 条沿用上次）" if view.get("carried") else ""
     return text + (f" · 未判读 {view['unjudged']}" if view["unjudged"] else "")
 
 
@@ -2138,6 +2194,9 @@ table.signals tr.low td.what{border-left-color:var(--low)}table.signals tr.info 
 .kv span{display:inline-block;font-size:12px;background:#F1F3F5;border-radius:3px;padding:0 6px;margin:2px 4px 0 0;color:#374151}
 .kv span i{font-style:normal;color:var(--muted);margin-right:4px}
 .verdict{font-weight:650}
+.change{display:inline-block;font-size:11.5px;line-height:1.5;padding:0 7px;margin-left:5px;border:1px solid var(--line);border-radius:3px;color:var(--muted);white-space:nowrap}
+.change.on{color:var(--accent);border-color:var(--accent)}
+.recheck-line{font-weight:600;margin:0 0 6px}
 .comment{font-size:13px;color:#374151;margin-top:3px}
 .minor{color:var(--muted);font-size:12px}
 .lead{margin:0 0 10px;color:#374151}
@@ -2162,13 +2221,15 @@ def _html_table(head, rows, cls=""):
 
 def _html_signal_row(r):
     pairs = "".join(f"<span><i>{_h(k)}</i>{_h(v)}</span>" for k, v in r["pairs"])
-    verdict = r["verdict"] or "未判读"
+    verdict = (r["verdict"] or "未判读") + ("（沿用上次）" if r["carried"] else "")
     color = VERDICT_COLORS.get(r["verdict"], VERDICT_COLORS[""])
+    change = f"<span class=\"change{'' if r['change'] == '仍在' else ' on'}\">{r['change']}</span>" if r["change"] else ""
     return (f"<tr class=\"{r['severity']}\" id=\"{_h(r['id'])}\">"
-            f"<td class=\"what\"><span class=\"tag {r['severity']}\">{SEV_TAG[r['severity']]}</span>"
+            f"<td class=\"what\"><span class=\"tag {r['severity']}\">{SEV_TAG[r['severity']]}</span>{change}"
             f"<div class=\"tname\">{_h(r['typeLabel'])}</div><div class=\"loc\">{_h(r['location'])}</div>"
             f"<div class=\"fid\">{_h(r['id'])} · {_h(r['type'])}</div></td>"
-            f"<td>{_h(r['explanation'])}" + (f"<div class=\"kv\">{pairs}</div>" if pairs else "") + "</td>"
+            f"<td>{_h(r['explanation'])}" + (f"<div class=\"kv\">{pairs}</div>" if pairs else "")
+            + (f"<div class=\"minor\">{_h(r['before'])}</div>" if r["before"] else "") + "</td>"
             f"<td><div class=\"verdict\" style=\"color:{color}\">{_h(verdict)}</div>"
             + (f"<div class=\"comment\">{_h(r['comment'])}</div>" if r["comment"] else "") + "</td></tr>")
 
@@ -2190,13 +2251,28 @@ def generate_html_report(data, verdicts, out_html, template_path=None):
     sections = []
     sections.append("<section class=\"block\"><h2>各项检查概览<small>“未发现”是查过没有信号，“未检查”是这次没有查</small></h2>"
                     + _html_table([("检查项", "62%"), ("结果", "")], group_rows, "groups") + "</section>")
+    again = view["recheck"]
+    if again:
+        body = [f"<p class=\"recheck-line\">{_h(again['summary'])}</p>"] + [f"<p class=\"minor\">{_h(note)}</p>" for note in again["notes"]]
+        if again["resolved"]:
+            rows = [f"<tr><td><span class=\"tag {r['severity']}\">{SEV_TAG[r['severity']]}</span><div class=\"tname\">{_h(r['typeLabel'])}</div>"
+                    f"<div class=\"loc\">{_h(r['location'])}</div></td><td>{_h(r['explanation'])}</td>"
+                    f"<td>{_h(r['verdict'] or '未判读')}" + (f"<div class=\"comment\">{_h(r['comment'])}</div>" if r["comment"] else "") + "</td></tr>"
+                    for r in again["resolved"]]
+            body.append(_html_table([("不再出现的信号", "30%"), ("上次的说明", "44%"), ("上次的判读", "")], rows))
+        if again["notRechecked"]:
+            rows = [f"<tr><td>{_h(r['typeLabel'])}<div class=\"minor\">{_h(r['location'])}</div></td><td>{_h(r['reason'])}</td><td>{_h(r['verdict'] or '未判读')}</td></tr>"
+                    for r in again["notRechecked"]]
+            body.append(_html_table([("本次没查，不算已解决", "38%"), ("原因", "36%"), ("上次的判读", "")], rows))
+        when = f"上次：{again['previous']}" + (f"，{again['previousDate']}" if again["previousDate"] else "")
+        sections.append(f"<section class=\"block\"><h2>和上次相比<small>{_h(when)}</small></h2>{''.join(body)}</section>")
     signal_head = [("信号", "30%"), ("说明与数字", "44%"), ("模型判读", "")]
     sections.append("<section class=\"block\"><h2>数据异常 + 模型判读<small>先按风险、再按判读排序</small></h2>"
                     + (_html_table(signal_head, [_html_signal_row(r) for r in view["signals"]], "signals") if view["signals"]
                        else "<p class=\"lead\">未检出需要复核的信号。</p>") + "</section>")
     if view["explained"]:
         rows = [f"<tr><td class=\"fid\">{_h(r['id'])}</td><td>{_h(r['typeLabel'])}<div class=\"minor\">{_h(r['location'])}</div></td>"
-                f"<td>{_h(r['comment'])}</td></tr>" for r in view["explained"]]
+                f"<td>{_h(r['comment'])}{'<div class=minor>沿用上次判读</div>' if r['carried'] else ''}</td></tr>" for r in view["explained"]]
         sections.append(f"<section class=\"block\"><h2>已判读为可解释（{len(rows)} 条）<small>可解释不等于没有问题，只是这次不需要改</small></h2>"
                         + _html_table([("ID", "12%"), ("类型 / 位置", "38%"), ("判读说明", "")], rows) + "</section>")
     baseline_rows = []
@@ -2229,13 +2305,14 @@ def generate_html_report(data, verdicts, out_html, template_path=None):
     sections.append("<section class=\"block\"><h2>图像取证（模型视觉判读）</h2>"
                     + (_html_table([("图片", "24%"), ("风险", "12%"), ("问题", "24%"), ("说明", "")], image_rows) if image_rows
                        else "<p class=\"minor\">未发现图像问题或未进行图像判读。</p>") + "</section>")
+    converted = f"<span>原稿 <b>用 {_h(view['converter'])} 转成 .docx 检测</b></span>" if view["converter"] else ""
     html = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>geng-skills 论文诚信自检报告 · {_h(view['document'])}</title>
 <style>{HTML_STYLE}</style></head><body><main class="page">
 <div class="eyebrow">geng-skills · 论文诚信自检报告</div>
 <h1>{_h(view['document'])}</h1>
-<div class="meta"><span>生成时间 <b>{_h(view['generated'])}</b></span><span>检测类型 <b>{_h(REPORT_SCOPE)}</b></span></div>
+<div class="meta"><span>生成时间 <b>{_h(view['generated'])}</b></span><span>检测类型 <b>{_h(REPORT_SCOPE)}</b></span>{converted}</div>
 <section class="hero">
 <div class="counts"><div class="label">脚本筛出的信号</div><div class="nums">{nums}</div></div>
 <div class="side"><p class="verdict-line{'' if view['judged'] else ' pending'}">{_h(verdict_line(view))}</p>
@@ -2320,13 +2397,16 @@ def generate_pdf_report(data, verdicts, out_pdf):
     def signal_rows(rows):
         out, edges = [], []
         for r in rows:
-            what = [tag(r["severity"]), Spacer(1, 2.5), p(r["typeLabel"]), p(r["location"], ParagraphStyle("gloc", parent=small, textColor=color("#4B5563"))),
+            badge = [p(r["change"], ParagraphStyle("gchg", parent=small, textColor=muted if r["change"] == "仍在" else accent))] if r["change"] else []
+            what = [tag(r["severity"]), Spacer(1, 2.5), *badge, p(r["typeLabel"]), p(r["location"], ParagraphStyle("gloc", parent=small, textColor=color("#4B5563"))),
                     p(f"{r['id']} · {r['type']}", ParagraphStyle("gid", parent=small, fontSize=6.6, textColor=color("#9CA3AF")))]
             body = [p(r["explanation"])]
             if r["pairs"]:
                 body += [Spacer(1, 2), Paragraph("&nbsp;&nbsp;·&nbsp;&nbsp;".join(f'<font color="{REPORT_MUTED}">{esc(k)}</font> {esc(v)}' for k, v in r["pairs"]), small)]
+            if r["before"]:
+                body.append(p(r["before"], small))
             vcolor = VERDICT_COLORS.get(r["verdict"], VERDICT_COLORS[""])
-            judge = [Paragraph(f'<font color="{vcolor}">{esc(r["verdict"] or "未判读")}</font>', ParagraphStyle("gv", parent=cell, fontSize=8.6))]
+            judge = [Paragraph(f'<font color="{vcolor}">{esc((r["verdict"] or "未判读") + ("（沿用上次）" if r["carried"] else ""))}</font>', ParagraphStyle("gv", parent=cell, fontSize=8.6))]
             if r["comment"]:
                 judge.append(p(r["comment"], ParagraphStyle("gcm", parent=cell, textColor=color("#374151"))))
             out.append([what, body, judge])
@@ -2337,7 +2417,8 @@ def generate_pdf_report(data, verdicts, out_pdf):
         story = [p("geng-skills · 论文诚信自检报告", eyebrow), Spacer(1, 1.5 * mm), p(view["document"], title),
                  HRFlowable(width="100%", thickness=1.3, color=accent, spaceBefore=3, spaceAfter=4),
                  Paragraph(f'生成时间 <font color="{REPORT_INK}">{esc(view["generated"])}</font>&nbsp;&nbsp;&nbsp;&nbsp;'
-                           f'检测类型 <font color="{REPORT_INK}">{esc(REPORT_SCOPE)}</font>', meta)]
+                           f'检测类型 <font color="{REPORT_INK}">{esc(REPORT_SCOPE)}</font>'
+                           + (f'&nbsp;&nbsp;&nbsp;&nbsp;原稿 <font color="{REPORT_INK}">用 {esc(view["converter"])} 转成 .docx 检测</font>' if view["converter"] else ""), meta)]
         c = view["counts"]
         nums = Table([[Paragraph(f'<font name="{number_font}" size="22" color="{SEV_COLORS[s][0] if c[s] else REPORT_MUTED}">{c[s]}</font>',
                                  ParagraphStyle("gnum", parent=base, leading=25)) for s in ("high", "medium", "low")],
@@ -2363,6 +2444,19 @@ def generate_pdf_report(data, verdicts, out_pdf):
                                Paragraph(f'<font color="{result_color}">{esc(group_result_text(g))}</font>', cell)])
         story.append(grid(["检查项", "结果"], group_rows, [0.62, 0.38]))
 
+        again = view["recheck"]
+        if again:
+            story += h2("和上次相比", f"上次：{again['previous']}" + (f"，{again['previousDate']}" if again["previousDate"] else ""))
+            story.append(p(again["summary"], ParagraphStyle("grl", parent=cell, fontSize=9.2, leading=13)))
+            story += [p(note, small) for note in again["notes"]]
+            if again["resolved"]:
+                rows = [[[tag(r["severity"]), Spacer(1, 2.5), p(r["typeLabel"]), p(r["location"], small)], p(r["explanation"]),
+                         [p(r["verdict"] or "未判读")] + ([p(r["comment"], small)] if r["comment"] else [])] for r in again["resolved"]]
+                story += [Spacer(1, 2 * mm), grid(["不再出现的信号", "上次的说明", "上次的判读"], rows, [0.3, 0.44, 0.26])]
+            if again["notRechecked"]:
+                rows = [[[p(r["typeLabel"]), p(r["location"], small)], p(r["reason"]), p(r["verdict"] or "未判读")] for r in again["notRechecked"]]
+                story += [Spacer(1, 2 * mm), grid(["本次没查，不算已解决", "原因", "上次的判读"], rows, [0.38, 0.36, 0.26])]
+
         story += h2("数据异常 + 模型判读", "先按风险、再按判读排序")
         if view["signals"]:
             rows, edges = signal_rows(view["signals"])
@@ -2372,7 +2466,7 @@ def generate_pdf_report(data, verdicts, out_pdf):
         if view["explained"]:
             story += h2(f"已判读为可解释（{len(view['explained'])} 条）", "可解释不等于没有问题，只是这次不需要改")
             story.append(grid(["ID", "类型 / 位置", "判读说明"],
-                              [[p(r["id"], small), [p(r["typeLabel"]), p(r["location"], small)], p(r["comment"])] for r in view["explained"]],
+                              [[p(r["id"], small), [p(r["typeLabel"]), p(r["location"], small)], [p(r["comment"])] + ([p("沿用上次判读", small)] if r["carried"] else [])] for r in view["explained"]],
                               [0.12, 0.38, 0.5]))
 
         story += h2("对比方法核查（模型对照被引原文判读）")
@@ -2445,7 +2539,48 @@ def generate_pdf_report(data, verdicts, out_pdf):
     return out_pdf
 
 
+def readable_input(path, out_dir):
+    """旧格式先转成 .docx（写到 out_dir，不动原文件）。返回 (可读的路径, {name, path, converter} 或 None)。
+
+    macOS 自带的 textutil 会把表格拆成段落，表格检查就全漏了，所以不用它。
+    """
+    if os.path.isdir(path) or not legacy_doc.is_legacy(path):
+        return path, None
+    tools = [tool for tool in legacy_doc.available_converters() if tool[0] != "textutil"]
+    try:
+        result = legacy_doc.convert_to_docx(path, out_dir, converters=tools)
+    except legacy_doc.ConversionError as exc:
+        raise SystemExit(str(exc))
+    how = "沿用上次转好的副本" if result["reused"] else f"已用 {result['converter']} 转成 .docx" if result["converter"] != "copy" else "内容就是 .docx"
+    print(f"[convert] {os.path.basename(path)}：{how} -> {result['path']}")
+    converter = result["converter"] if result["converter"] != "copy" else ""
+    return result["path"], {"name": os.path.basename(path), "path": result["original"], "converter": converter}
+
+
+def load_previous(args):
+    """--previous / --previous-verdicts 的内容；先读，免得查完才发现路径写错。"""
+    if not args.previous:
+        if args.previous_verdicts:
+            raise SystemExit("--previous-verdicts 要和 --previous（上次的 findings.json）一起用")
+        return None, None
+    loaded = []
+    for path in (args.previous, args.previous_verdicts):
+        try:
+            loaded.append(load_json(path) if path else {})
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"读不了上次的结果 {path}：{exc}")
+    if not isinstance(loaded[0], dict) or not isinstance(loaded[0].get("findings"), list):
+        raise SystemExit(f"{args.previous} 不是 data 子命令写出的 findings.json")
+    return loaded[0], loaded[1] if isinstance(loaded[1], dict) else {}
+
+
+def file_sha1(path):
+    with open(path, "rb") as fh:
+        return sha1_of(fh.read())
+
+
 def cmd_data(args):
+    previous, previous_verdicts = load_previous(args)
     if args.verify_refs:
         print("[data] --verify-refs：将把参考文献的 DOI / 条目文本发送到 Crossref 公共 API 核对。", file=sys.stderr)
     if args.fetch_baselines:
@@ -2461,11 +2596,19 @@ def cmd_data(args):
             today = datetime.strptime(args.today, "%Y-%m-%d").date()
         except ValueError:
             raise SystemExit(f"--today 需要 YYYY-MM-DD 格式：{args.today}")
-    result = analyze(args.input, verify_refs=args.verify_refs, mailto=args.mailto, data_files=args.data_file,
+    source, converted = readable_input(args.input, out_dir)
+    result = analyze(source, verify_refs=args.verify_refs, mailto=args.mailto, data_files=args.data_file,
                      fetch_baselines=args.fetch_baselines, baseline_out_dir=out_dir,
                      max_baseline_papers=args.max_baseline_papers, paper_year=args.paper_year, today=today)
+    if converted:
+        result["convertedFrom"] = converted
+    if previous is not None:
+        again = recheck.compare(result, previous, previous_verdicts, args.previous)
+        if args.previous_verdicts:
+            again["previousVerdictsSha1"] = file_sha1(args.previous_verdicts)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
+    again = result.get("recheck")
     refs_dossier = result.get("references") or {}
     rpath = args.references_out or os.path.splitext(args.out)[0] + ".references.json"
     if args.references_out or refs_dossier.get("entries"):
@@ -2481,6 +2624,13 @@ def cmd_data(args):
           f"检出 {len(result['findings'])} 条信号 -> {args.out}")
     sc = result["severityCounts"]
     print(f"       风险：高 {sc.get('high',0)} / 中 {sc.get('medium',0)} / 低 {sc.get('low',0)}")
+    if again:
+        todo = len(result["findings"]) - again["carriedVerdicts"]
+        print(f"       和上次相比：{recheck.summary_text(again)}")
+        print(f"       {again['carriedVerdicts']} 条没变的沿用上次判读，还要判读 {todo} 条" if again["previousVerdicts"]
+              else "       没有给 --previous-verdicts，上次的判读没有带过来")
+        for note in again["notes"]:
+            print(f"       注意：{note}")
     low_info = result["stats"].get("duplicatesSkippedLowInformation", 0)
     if low_info:
         print(f"       另有 {low_info} 处低信息量的重复（小整数、类别编码、取整的 P 值）未列出")
@@ -2511,7 +2661,10 @@ def cmd_data(args):
 
 
 def cmd_images(args):
-    manifest = run_image_extraction(args.input, args.out_dir, contact_sheet=args.contact_sheet)
+    source, converted = readable_input(args.input, args.out_dir)
+    manifest = run_image_extraction(source, args.out_dir, contact_sheet=args.contact_sheet)
+    if converted:
+        manifest["convertedFrom"] = converted
     out_json = os.path.join(args.out_dir, "manifest.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
@@ -2552,7 +2705,7 @@ def cmd_sprite(args):
 def annotation_source(args, data):
     """批注版要用的原文 DOCX：--input，否则按 findings.json 里的文件名在当前目录和 findings 所在目录找。"""
     if args.input:
-        return args.input if os.path.isfile(args.input) else None
+        return readable_input(args.input, os.path.dirname(os.path.abspath(args.out)))[0] if os.path.isfile(args.input) else None
     name = str(data.get("source") or "")
     if not name.lower().endswith(".docx"):
         return None
@@ -2573,7 +2726,7 @@ def write_annotated_copy(args, data, verdicts):
     if not source.lower().endswith(".docx"):
         return None
     out = os.path.join(os.path.dirname(os.path.abspath(args.out)), docx_comments.comments_name(source))
-    result = docx_comments.annotate_docx(source, data, verdicts, out, type_label=type_label, sev_label=SEV_LABEL, stat_pairs=stat_pairs)
+    result = docx_comments.annotate_docx(source, data, recheck.with_carried(data, verdicts), out, type_label=type_label, sev_label=SEV_LABEL, stat_pairs=stat_pairs)
     if result.get("error"):
         print(f"[report] 未生成批注版：{result['error']}")
         return result
@@ -2588,6 +2741,11 @@ def write_annotated_copy(args, data, verdicts):
 
 def cmd_report(args):
     data, verdicts = build_report_model(args.findings, args.verdicts)
+    old_sha1 = (data.get("recheck") or {}).get("previousVerdictsSha1")
+    if old_sha1 and args.verdicts and os.path.isfile(args.verdicts) and file_sha1(args.verdicts) == old_sha1:
+        # 编号是按上次的 findings 写的，直接套用会张冠李戴
+        print("[report] 给的 verdicts.json 是上次的，编号和这次的信号对不上：只沿用没变的信号的判读，新的判读和整体结论请另写一份。")
+        verdicts = {key: value for key, value in verdicts.items() if key not in ("verdicts", "overallAssessment")}
     out = args.out
     if out.lower().endswith(".pdf"):
         pdf = generate_pdf_report(data, verdicts, out)
@@ -2608,8 +2766,10 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("data", help="抽取数值并运行取证统计")
-    p.add_argument("--input", required=True, help=".docx / .tex / latex 目录")
+    p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .tex / latex 目录（旧格式先转成 .docx）")
     p.add_argument("--out", default="findings.json")
+    p.add_argument("--previous", metavar="FINDINGS_JSON", help="改完再查：上次的 findings.json，标出不再出现 / 仍在 / 数字变了 / 新出现的信号")
+    p.add_argument("--previous-verdicts", metavar="VERDICTS_JSON", help="上次的 verdicts.json：没变的信号沿用上次判读")
     p.add_argument("--verify-refs", action="store_true",
                    help="联网到 Crossref 核对参考文献 DOI 是否存在、标题是否相符、是否被撤稿（需用户同意）")
     p.add_argument("--mailto", help="可选：Crossref / OpenAlex polite pool 的联系邮箱（必须由用户提供，不要编造）")
@@ -2625,7 +2785,7 @@ def main():
     p.set_defaults(func=cmd_data)
 
     p = sub.add_parser("images", help="抽取图片 + 生成清单")
-    p.add_argument("--input", required=True, help=".docx / .tex / latex 目录")
+    p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .tex / latex 目录（旧格式先转成 .docx）")
     p.add_argument("--out-dir", default="extracted_images")
     p.add_argument("--contact-sheet", action="store_true", help="生成缩略图拼版（需 Pillow）")
     p.set_defaults(func=cmd_images)
@@ -2662,7 +2822,7 @@ def main():
     p.add_argument("--verdicts", help="模型判读结果 verdicts.json")
     p.add_argument("--out", default="report.pdf")
     p.add_argument("--template", help="HTML 模板（可选）")
-    p.add_argument("--input", help="原文 .docx：用来写批注版 Word（默认按 findings.json 里的文件名找）")
+    p.add_argument("--input", help="原文 Word 文件：用来写批注版 Word（默认按 findings.json 里的文件名找）")
     p.add_argument("--no-annotate", action="store_true", help="不写批注版 Word（<原文件名>.geng-comments.docx）")
     p.set_defaults(func=cmd_report)
 

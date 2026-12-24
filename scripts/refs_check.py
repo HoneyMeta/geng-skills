@@ -297,7 +297,7 @@ def check_latex_citations(cited, entries, source_label):
 # Crossref verification (opt-in, network)
 # ---------------------------------------------------------------------------
 
-USER_AGENT = "geng-skills/1.9 (+https://github.com/HoneyMeta/geng-skills)"
+USER_AGENT = "geng-skills/1.10 (+https://github.com/HoneyMeta/geng-skills)"
 
 
 def crossref_get(url, mailto=None, timeout=20):

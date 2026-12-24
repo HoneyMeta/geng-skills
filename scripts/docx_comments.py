@@ -16,6 +16,8 @@ import hashlib
 import os
 import re
 
+from legacy_doc import original_stem
+
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 AUTHOR = "geng-skills"
 INITIALS = "GS"
@@ -28,8 +30,7 @@ SIMPLE_RUN_CHILDREN = {W + "rPr", W + "t", W + "tab", W + "br", W + "cr"}
 
 
 def comments_name(source):
-    stem = os.path.splitext(os.path.basename(source))[0]
-    return f"{stem}.geng-comments.docx"
+    return f"{original_stem(source)}.geng-comments.docx"
 
 
 def _norm(text):
@@ -294,8 +295,13 @@ def _comment_lines(finding, verdict, type_label, sev_label, pairs, first, kind="
     lines.append(explanation if len(explanation) <= 160 else explanation[:159] + "…")
     if pairs:
         lines.append(" · ".join(f"{k} {v}" for k, v in pairs))
+    previous = finding.get("previous") or {}
+    if previous.get("status") == "new":
+        lines.append("和上次相比：新出现。")
+    elif previous.get("status") == "changed":
+        lines.append("和上次相比：数字变了" + (f"（上次判读：{previous['verdict']}）。" if previous.get("verdict") else "。"))
     if verdict.get("verdict"):
-        lines.append(f"模型判读：{verdict['verdict']}" + (f"。{verdict['comment']}" if verdict.get("comment") else ""))
+        lines.append(f"模型判读{'（沿用上次）' if verdict.get('carried') else ''}：{verdict['verdict']}" + (f"。{verdict['comment']}" if verdict.get("comment") else ""))
     else:
         lines.append("模型尚未判读：这只是脚本信号。")
     if first:

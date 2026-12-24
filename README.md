@@ -21,12 +21,12 @@
 </div>
 
 > [!TIP]
-> **v1.9「报告看得懂，问题标回原文」**：报告重新排版——开头是高/中/低风险的个数和判读进度（确认问题 · 需复核 · 可解释），
-> 不再给总分；七类检查逐项写"未发现"还是"未检查"；数字用中文写出来，不再贴原始 JSON；判读为"可解释"的收到最后一张小表。
-> Word 论文另外生成一份**批注版副本**（`论文.geng-comments.docx`）：每条信号作为批注挂在对应的单元格、句子、表题或参考文献条目上，
-> 原文件不动（需要 python-docx 1.2+）。另外，只列效应行、没有误差行的方差分析表（多因素表常见）也核对 MS = SS / df。
-> [看示例 →](#-报告示例)
+> **v1.10「改完再查一遍」**：把改过的论文和上次的结果一起给 AI，报告多一节“和上次相比”：哪些信号不再出现、哪些还在、
+> 哪些数字变了、哪些是新出现的。没变的信号沿用上次判读，只需要判读变了的和新的。没联网或没给原始数据而没查到的，会单独列出，不算已解决。
+> 另外，`.doc`、`.wps`、`.rtf`、`.odt` 可以直接检查，不用先另存为 `.docx`（调用电脑上的 Word、WPS 或 LibreOffice 转换，原文件不动）。
+> [怎么用 →](#-使用)
 >
+> v1.9：报告重新排版，开头是风险个数和判读进度；Word 论文另有批注版副本，每条信号挂在原文对应位置。
 > v1.8：临床表和实验表少报假警（88 篇公开论文实测，高风险 49 → 11 篇）。
 > v1.7：正文数字不参与末位检验；没写自由度的 t / χ²、一般资料表、回归表与方差分析表。
 > v1.6：置信区间与 P 值、显著性星号、相关矩阵、效应量与 F 值；参考文献与图片里的 AI 工具痕迹。
@@ -67,12 +67,19 @@ pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、py
 
 ## 🚀 使用
 
-安装后，把论文（`.docx` / `.tex` / LaTeX 工程目录）交给 AI，然后说：
+安装后，把论文（`.docx` / `.doc` / `.wps` / `.tex` / LaTeX 工程目录）交给 AI，然后说：
 
 > **使用 geng-skills 这个技能** 检查我这篇论文有没有数据/图像造假风险
 
 AI 会按技能流程自动：抽数据跑取证统计、重算正文 p 值、检查参考文献 → 核对对比方法（找被引原文对数值）→ 抽图片、跑近重复检测并用视觉判读 PS 痕迹 → 生成 PDF 报告。
 Word 论文还会多一份批注版副本 `论文.geng-comments.docx`，在 Word 里打开就能看到每条信号挂在哪个单元格、哪句话上（原文件不会被改动）。
+
+按报告改完以后，再查一遍：
+
+> **使用 geng-skills 再查一遍修改稿 论文v2.docx，和上次的结果比一比**
+
+报告会写明哪些信号不再出现、仍在、数字变了、新出现，没变的沿用上次判读。“不再出现”只说明脚本这次没有检出，
+请确认是对照原始数据改正的，而不是改了写法或删掉了内容。
 
 有原始数据（Excel / CSV）的话，一起给它：
 
@@ -106,6 +113,8 @@ python scripts/geng_check.py data   --input paper.docx --out findings.json --dat
 #     参考文献离线核查档案自动写到 findings.references.json；复现旧报告时可加 --today 2026-12-08
 # 1c) 对比方法核查：联网取回被引原文（档案在 findings.baselines.json，原文在 baseline_sources/）
 python scripts/geng_check.py data   --input paper.tex  --out findings.json --fetch-baselines [--max-baseline-papers 30]
+# 1d) 改完再查：和上次的结果对比，没变的信号沿用上次判读
+python scripts/geng_check.py data   --input paper_v2.docx --out findings2.json --previous findings.json --previous-verdicts verdicts.json
 # 3) GRIM / GRIMMER / SPRITE-lite（按需）
 python scripts/geng_check.py grim   --mean 3.45 --n 20 --decimals 2          # 多题量表加 --items 5
 python scripts/geng_check.py grimmer --mean 3.00 --sd 0.85 --n 5 --decimals 2
@@ -222,7 +231,9 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 ## 📤 输出
 
 - `findings.json` — 数据、统计量、表格算术、数字一致性、文本与参考文献、图表编号、原始数据文件、对比方法的信号
-  （type / severity / location / stat / explanation），以及样本量台账 `sampleSizes`。
+  （type / severity / location / stat / explanation），以及样本量台账 `sampleSizes`；加 `--previous` 时每条信号带 `previous`（没变 / 变了 / 新出现），
+  不再出现的和这次没查的在 `recheck` 里。
+- `<原文件名>.converted.docx`（v1.10，仅旧格式原稿）— 从 `.doc` / `.wps` / `.rtf` / `.odt` 转出来的副本，检查和批注都基于它。
 - `findings.references.json` — 参考文献核查档案：每条文献的解析结果、离线信号、引用它的正文句子、核对优先级、检索链接。
 - `findings.baselines.json` — 对比方法档案：对比表、本文方法与各基线的数值、引用与对应文献、检索链接、数据集描述、代码/数据链接；
   加 `--fetch-baselines` 时还有原文解析结果与逐个数值的核对，原文文本在 `baseline_sources/`。
@@ -238,6 +249,8 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 
 - 图像仅做**篇内**比对，不做跨论文/全库比对（需 ImageTwin、Proofig 等外部数据库）；近重复检测只看照片类子图，
   子图内部的局部克隆仍靠看图。
+- “和上次相比”只比较两次脚本信号，不判断改得对不对；两版用的 geng-skills 版本不同时，信号增减也可能来自规则变化（报告会提示）。
+- 旧格式要靠电脑上的 Word、WPS 或 LibreOffice 转换；WPS 的转换还没在装了 WPS 的电脑上实测。
 - 依赖能从表格 / `tabular` 解析出数值；图片里的数据无法读取。
 - 正文 GRIM/GRIMMER 只检查同一句写明 n、且上下文说明是整数数据的报告；正文与表格只比对相邻数字对调这类笔误。
 - p 值重算覆盖正文写全统计量和自由度的检验、没写自由度的 t / χ²（只能按上下界核对，小的出入抓不到）、能认出两组和各组 n 的比较表、
