@@ -20,8 +20,9 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
           v1.5 起还做参考文献离线核查（年份/页码/DOI/arXiv/作者–年份引用，写出 references.json 档案）、
           表格算术（例数与百分比、合计、平均、分组人数）、两组汇总表的 t/χ² 重算、图表编号与交叉引用；
           v1.10 起可以改完再查：--previous 上次的 findings.json [--previous-verdicts 上次的 verdicts.json]，
-          .doc / .wps / .rtf / .odt 先用本机的 Word、WPS 或 LibreOffice 转成 .docx 再查）
-  images  从 .docx / .tex / 目录抽取所有图片 + 生成清单 manifest.json（可选缩略图拼版）
+          .doc / .wps / .rtf / .odt 先用本机的 Word、WPS 或 LibreOffice 转成 .docx 再查；
+          v1.11 起可以直接查 .pdf，要装 PyMuPDF，没读成的表格会列出来并渲染成图片）
+  images  从 .docx / .tex / .pdf / 目录抽取所有图片 + 生成清单 manifest.json（可选缩略图拼版）
   grim    GRIM 自洽检验：给定 均值/样本量/小数位（可选题目数），判断报告均值在数学上是否可能
   sprite  SPRITE-lite：给定 均值/标准差/样本量/取值上下界，判断报告标准差在数学上是否可能
   report  合并 findings.json + 模型给出的 verdicts.json -> report.pdf（缺 reportlab 则 report.html）
@@ -29,6 +30,7 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
 用法示例：
   python geng_check.py data   --input paper.docx --out findings.json
   python geng_check.py data   --input paper.tex  --out findings.json
+  python geng_check.py data   --input paper.pdf  --out findings.json
   python geng_check.py images --input paper.docx --out-dir extracted_images --contact-sheet
   python geng_check.py grim   --mean 3.45 --n 20 --decimals 2
   python geng_check.py sprite --mean 2.0 --sd 3.0 --n 20 --min 1 --max 7
@@ -54,7 +56,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SCHEMA_VERSION = 1
-TOOL_VERSION = "1.10.0"
+TOOL_VERSION = "1.11.0"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
@@ -65,6 +67,9 @@ import consistency_check  # noqa: E402
 import docx_comments  # noqa: E402
 import legacy_doc  # noqa: E402
 import numbering_check  # noqa: E402
+import pdf_comments  # noqa: E402
+import pdf_images  # noqa: E402
+import pdf_source  # noqa: E402
 import rawdata_check  # noqa: E402
 import recheck  # noqa: E402
 import reference_audit  # noqa: E402
@@ -460,7 +465,7 @@ def load_source(input_path):
     if ext in (".tex", ".txt"):
         full_text, tables = read_latex(input_path)
         return full_text, tables, os.path.basename(input_path)
-    raise SystemExit(f"不支持的输入类型: {input_path}（支持 .docx / .doc / .wps / .rtf / .odt / .tex / 目录）")
+    raise SystemExit(f"不支持的输入类型: {input_path}（支持 .docx / .doc / .wps / .rtf / .odt / .pdf / .tex / 目录）")
 
 
 # ---------------------------------------------------------------------------
@@ -1086,8 +1091,9 @@ def load_reference_info(input_path):
         content, _ = expand_latex_inputs(input_path)
         cited, entries = refs_check.parse_latex_references(content, os.path.dirname(os.path.abspath(input_path)))
         return {"kind": "latex", "entries": entries, "citedKeys": cited}
+    tables = []
     if ext == ".docx":
-        full_text, _ = read_docx(input_path)
+        full_text, tables = read_docx(input_path)
     else:
         with open(input_path, "r", encoding="utf-8", errors="replace") as f:
             full_text = f.read()
@@ -1096,7 +1102,8 @@ def load_reference_info(input_path):
     for text in raw_entries:
         doi = refs_check.DOI_RE.search(text)
         entries.append({"text": text, "doi": doi.group(1).rstrip(".") if doi else "", "title": ""})
-    return {"kind": "plain", "bodyText": body, "entries": entries, "citedKeys": []}
+    return {"kind": "plain", "bodyText": body, "entries": entries, "citedKeys": [],
+            "tableText": "\n".join(" | ".join(map(str, row)) for table in tables for row in table)}
 
 
 def check_ai_tool_artifacts_in_text(body, source_label):
@@ -1132,7 +1139,8 @@ def run_text_checks(full_text, refinfo, source_label, verify_refs=False, mailto=
     if refinfo.get("kind") == "latex":
         findings += refs_check.check_latex_citations(refinfo.get("citedKeys") or [], entries, source_label)
     else:
-        findings += refs_check.check_numeric_citations(refinfo.get("bodyText", ""), [e["text"] for e in entries], source_label)
+        findings += refs_check.check_numeric_citations(refinfo.get("bodyText", ""), [e["text"] for e in entries], source_label,
+                                                       table_text=refinfo.get("tableText", ""))
     findings += refs_check.check_duplicate_entries([e["text"] for e in entries], source_label)
     if verify_refs and entries:
         kwargs = {"mailto": mailto}
@@ -1574,8 +1582,15 @@ def image_generator_metadata(data):
 def run_image_extraction(input_path, out_dir, contact_sheet=False):
     os.makedirs(out_dir, exist_ok=True)
     ext = "" if os.path.isdir(input_path) else os.path.splitext(input_path)[1].lower()
+    skipped = 0
     if ext == ".docx":
         items = extract_images_docx(input_path, out_dir)
+        source_label = os.path.basename(input_path)
+    elif ext == ".pdf":
+        try:
+            items, skipped = pdf_images.extract_images_pdf(input_path, out_dir)
+        except pdf_source.PdfError as exc:
+            raise SystemExit(str(exc))
         source_label = os.path.basename(input_path)
     else:
         items = extract_images_latex(input_path, out_dir)
@@ -1639,6 +1654,7 @@ def run_image_extraction(input_path, out_dir, contact_sheet=False):
         "nearDuplicates": near_dups,
         "generatorMarkedImages": generator_marked,
         "vectorPreviews": previews,
+        "skippedImages": skipped,
         "contactSheet": sheet,
         "images": items,
     }
@@ -1999,8 +2015,19 @@ def short_location(location, source=""):
     if "#" in text:
         head, tail = text.split("#", 1)
         if not source or os.path.basename(head) == os.path.basename(str(source)) or head.endswith((".docx", ".tex")):
-            return tail
+            return tail.replace("; " + head + "#", "; ")
     return text
+
+
+def page_label(finding, data):
+    """PDF：信号在第几页，表格再带上论文里的表号（没读成的表不计数，"表 3" 未必是论文的 Table 3）。"""
+    info = (data.get("convertedFrom") or {}).get("pdf")
+    if not info or not finding.get("page"):
+        return ""
+    m = re.match(r"\s*表\s*(\d+)", str(finding.get("location") or "").split("#", 1)[-1])
+    tables = info.get("tables") or []
+    label = tables[int(m.group(1)) - 1].get("label", "") if m and 0 < int(m.group(1)) <= len(tables) else ""
+    return f"（PDF 第 {finding['page']} 页{('，原文 ' + label) if label else ''}）"
 
 
 def _group_status(key, data, verdicts, findings):
@@ -2070,7 +2097,7 @@ def report_view(data, verdicts):
         rows.append({
             "id": fd.get("id", ""), "type": fd.get("type", ""), "typeLabel": type_label(fd.get("type", "")),
             "severity": fd.get("severity", "info") if fd.get("severity") in SEV_COLORS else "info",
-            "location": short_location(fd.get("location", ""), source), "explanation": fd.get("explanation", ""),
+            "location": short_location(fd.get("location", ""), source) + page_label(fd, data), "explanation": fd.get("explanation", ""),
             "pairs": stat_pairs(fd.get("stat")), "verdict": verdict, "comment": str(v.get("comment") or ""),
             "carried": bool(v.get("carried")), "change": change_tag(fd), "before": change_before(fd),
             "group": GROUP_OF_TYPE.get(fd.get("type"), "stats"),
@@ -2087,7 +2114,8 @@ def report_view(data, verdicts):
     sev_counts = data.get("severityCounts") or {}
     return {
         "document": (data.get("convertedFrom") or {}).get("name") or (os.path.basename(source) if source else "—"),
-        "converter": (data.get("convertedFrom") or {}).get("converter") or "",
+        "converter": "" if (data.get("convertedFrom") or {}).get("pdf") else (data.get("convertedFrom") or {}).get("converter") or "",
+        "gaps": pdf_gaps(data.get("convertedFrom")),
         "recheck": recheck_view(data),
         "carried": sum(1 for r in rows if r["carried"]),
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -2250,7 +2278,9 @@ def generate_html_report(data, verdicts, out_html, template_path=None):
         f"<td class=\"result {g['status']}\">{_h(group_result_text(g))}</td></tr>" for g in view["groups"]]
     sections = []
     sections.append("<section class=\"block\"><h2>各项检查概览<small>“未发现”是查过没有信号，“未检查”是这次没有查</small></h2>"
-                    + _html_table([("检查项", "62%"), ("结果", "")], group_rows, "groups") + "</section>")
+                    + _html_table([("检查项", "62%"), ("结果", "")], group_rows, "groups")
+                    + (f"<p class=\"recheck-line\">PDF 里没有检查到的内容，请对照原文看：</p>" + "".join(f"<p class=\"minor\">{_h(line)}</p>" for line in view["gaps"])
+                       if view["gaps"] else "") + "</section>")
     again = view["recheck"]
     if again:
         body = [f"<p class=\"recheck-line\">{_h(again['summary'])}</p>"] + [f"<p class=\"minor\">{_h(note)}</p>" for note in again["notes"]]
@@ -2443,6 +2473,8 @@ def generate_pdf_report(data, verdicts, out_pdf):
             group_rows.append([[p(g["name"]), p(g["scope"], small)],
                                Paragraph(f'<font color="{result_color}">{esc(group_result_text(g))}</font>', cell)])
         story.append(grid(["检查项", "结果"], group_rows, [0.62, 0.38]))
+        if view["gaps"]:
+            story += [Spacer(1, 2.5 * mm), p("PDF 里没有检查到的内容，请对照原文看：", cell)] + [p("· " + line_text, small) for line_text in view["gaps"]]
 
         again = view["recheck"]
         if again:
@@ -2539,11 +2571,54 @@ def generate_pdf_report(data, verdicts, out_pdf):
     return out_pdf
 
 
+PDF_CONVERTER = "PyMuPDF"
+
+
+def is_pdf(path):
+    return not os.path.isdir(path) and str(path).lower().endswith(".pdf")
+
+
+def read_pdf_input(path, out_dir):
+    """PDF 读成一份 .docx（标题、段落、表格），后面的检查照旧；没读成的表格渲染成图片，留给人和模型看。"""
+    if not os.path.isfile(path):
+        raise SystemExit(f"找不到文件: {path}")
+    os.makedirs(out_dir, exist_ok=True)
+    target = os.path.join(out_dir, legacy_doc.converted_name(path))
+    try:
+        result = pdf_source.convert(path, target)
+        info = result["info"]
+        pdf_images.render_unread(path, info, os.path.join(out_dir, f"{legacy_doc.original_stem(path)}.unread_tables"))
+    except pdf_source.PdfError as exc:
+        raise SystemExit(str(exc))
+    print(f"[pdf] {os.path.basename(path)}：{info['pages']} 页，读出 {info['tablesRead']} 张表 -> {target}")
+    return target, {"name": os.path.basename(path), "path": os.path.abspath(path), "converter": PDF_CONVERTER, "pdf": info, "wordMap": result["wordMap"]}
+
+
+def pdf_gaps(converted):
+    """PDF 里没有检查到的内容，一条一行；都读到时是空列表。"""
+    info = (converted or {}).get("pdf") or {}
+
+    def where(items):
+        shown = [f"第 {i['page']} 页" + (f"《{re.sub(chr(92) + 's+', ' ', i['caption'])[:40]}》" if i.get("caption") else "") for i in items[:12]]
+        return "、".join(shown) + (f" 等 {len(items)} 处" if len(items) > 12 else "")
+
+    lines = []
+    if info.get("unreadTables"):
+        lines.append(f"{len(info['unreadTables'])} 张表的行列没有对齐成功，没有检查：{where(info['unreadTables'])}")
+    if info.get("captionsWithoutTable"):
+        lines.append(f"{len(info['captionsWithoutTable'])} 个表题下面没有读到数字表（多半是纯文字表）：{where(info['captionsWithoutTable'])}")
+    if info.get("textlessPages"):
+        lines.append(f"{info['textlessPages']} 页几乎没有文字（整页是图或扫描件），没有读")
+    return lines
+
+
 def readable_input(path, out_dir):
     """旧格式先转成 .docx（写到 out_dir，不动原文件）。返回 (可读的路径, {name, path, converter} 或 None)。
 
     macOS 自带的 textutil 会把表格拆成段落，表格检查就全漏了，所以不用它。
     """
+    if is_pdf(path):
+        return read_pdf_input(path, out_dir)
     if os.path.isdir(path) or not legacy_doc.is_legacy(path):
         return path, None
     tools = [tool for tool in legacy_doc.available_converters() if tool[0] != "textutil"]
@@ -2601,7 +2676,10 @@ def cmd_data(args):
                      fetch_baselines=args.fetch_baselines, baseline_out_dir=out_dir,
                      max_baseline_papers=args.max_baseline_papers, paper_year=args.paper_year, today=today)
     if converted:
+        word_map = converted.pop("wordMap", None)
         result["convertedFrom"] = converted
+        if word_map:
+            pdf_comments.add_pages(result["findings"], source, word_map)
     if previous is not None:
         again = recheck.compare(result, previous, previous_verdicts, args.previous)
         if args.previous_verdicts:
@@ -2622,6 +2700,12 @@ def cmd_data(args):
     print(f"[data] 已分析 {result['stats']['tableCount']} 张表 / "
           f"{result['stats']['numberCountText'] + result['stats']['numberCountTables']} 个数字，"
           f"检出 {len(result['findings'])} 条信号 -> {args.out}")
+    gaps = pdf_gaps(converted)
+    for line in gaps:
+        print(f"       PDF：{line}")
+    if gaps:
+        folder = os.path.join(out_dir, f"{legacy_doc.original_stem(args.input)}.unread_tables")
+        print(f"       PDF：上面这些脚本没有检查，请对照原文看" + (f"；已渲染成图片 -> {folder}" if os.path.isdir(folder) else ""))
     sc = result["severityCounts"]
     print(f"       风险：高 {sc.get('high',0)} / 中 {sc.get('medium',0)} / 低 {sc.get('low',0)}")
     if again:
@@ -2661,7 +2745,7 @@ def cmd_data(args):
 
 
 def cmd_images(args):
-    source, converted = readable_input(args.input, args.out_dir)
+    source, converted = (args.input, None) if is_pdf(args.input) else readable_input(args.input, args.out_dir)
     manifest = run_image_extraction(source, args.out_dir, contact_sheet=args.contact_sheet)
     if converted:
         manifest["convertedFrom"] = converted
@@ -2669,6 +2753,8 @@ def cmd_images(args):
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
     print(f"[images] 抽取 {manifest['imageCount']} 张图片到 {args.out_dir}（清单 {out_json}）")
+    if manifest.get("skippedImages"):
+        print(f"         跳过 {manifest['skippedImages']} 处 logo、小图标或整页背景。")
     if manifest["unresolvedCount"]:
         print(f"         有 {manifest['unresolvedCount']} 个 \\includegraphics 未能定位源文件。")
     if manifest["exactDuplicateFiles"]:
@@ -2704,7 +2790,18 @@ def cmd_sprite(args):
 
 def annotation_source(args, data):
     """批注版要用的原文 DOCX：--input，否则按 findings.json 里的文件名在当前目录和 findings 所在目录找。"""
+    made_from = data.get("convertedFrom") or {}
+    if made_from.get("pdf"):  # 查的是 PDF，表格序号按 PDF 数，批注也写在 PDF 上
+        if args.input and not is_pdf(args.input):
+            print("[report] 这份 findings.json 查的是 PDF，批注写在 PDF 上；要 Word 批注版，请用 data --input 原文.docx 重新查")
+        for candidate in (args.input, made_from.get("path"), os.path.join(os.path.dirname(os.path.abspath(args.findings or ".")), made_from.get("name") or "")):
+            if candidate and is_pdf(candidate) and os.path.isfile(candidate):
+                return candidate
+        return None
     if args.input:
+        if is_pdf(args.input):
+            print("[report] 这份 findings.json 查的不是 PDF，没有写批注版 PDF")
+            return None
         return readable_input(args.input, os.path.dirname(os.path.abspath(args.out)))[0] if os.path.isfile(args.input) else None
     name = str(data.get("source") or "")
     if not name.lower().endswith(".docx"):
@@ -2720,17 +2817,21 @@ def write_annotated_copy(args, data, verdicts):
         return None
     source = annotation_source(args, data)
     if not source:
-        if str(data.get("source") or "").lower().endswith(".docx") or args.input:
+        if (data.get("convertedFrom") or {}).get("pdf"):
+            print("[report] 没找到原文 PDF，未生成批注版（加 --input 原文.pdf）")
+        elif str(data.get("source") or "").lower().endswith(".docx") or args.input and not is_pdf(args.input):
             print("[report] 没找到原文 DOCX，未生成批注版（加 --input 原文.docx）")
         return None
-    if not source.lower().endswith(".docx"):
+    pdf = is_pdf(source)
+    if not pdf and not source.lower().endswith(".docx"):
         return None
-    out = os.path.join(os.path.dirname(os.path.abspath(args.out)), docx_comments.comments_name(source))
-    result = docx_comments.annotate_docx(source, data, recheck.with_carried(data, verdicts), out, type_label=type_label, sev_label=SEV_LABEL, stat_pairs=stat_pairs)
+    writer, annotate = (pdf_comments, pdf_comments.annotate_pdf) if pdf else (docx_comments, docx_comments.annotate_docx)
+    out = os.path.join(os.path.dirname(os.path.abspath(args.out)), writer.comments_name(source))
+    result = annotate(source, data, recheck.with_carried(data, verdicts), out, type_label=type_label, sev_label=SEV_LABEL, stat_pairs=stat_pairs)
     if result.get("error"):
         print(f"[report] 未生成批注版：{result['error']}")
         return result
-    line = f"[report] 批注版 Word -> {result['path']}（批注 {result['comments']} 条"
+    line = f"[report] 批注版 {'PDF' if pdf else 'Word'} -> {result['path']}（批注 {result['comments']} 条"
     if result["explained"]:
         line += f"；判读为可解释的 {result['explained']} 条不批注"
     if result["unplaced"]:
@@ -2766,7 +2867,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("data", help="抽取数值并运行取证统计")
-    p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .tex / latex 目录（旧格式先转成 .docx）")
+    p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .pdf / .tex / latex 目录（旧格式先转成 .docx；PDF 要装 PyMuPDF）")
     p.add_argument("--out", default="findings.json")
     p.add_argument("--previous", metavar="FINDINGS_JSON", help="改完再查：上次的 findings.json，标出不再出现 / 仍在 / 数字变了 / 新出现的信号")
     p.add_argument("--previous-verdicts", metavar="VERDICTS_JSON", help="上次的 verdicts.json：没变的信号沿用上次判读")
@@ -2785,7 +2886,7 @@ def main():
     p.set_defaults(func=cmd_data)
 
     p = sub.add_parser("images", help="抽取图片 + 生成清单")
-    p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .tex / latex 目录（旧格式先转成 .docx）")
+    p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .pdf / .tex / latex 目录（旧格式先转成 .docx；PDF 要装 PyMuPDF）")
     p.add_argument("--out-dir", default="extracted_images")
     p.add_argument("--contact-sheet", action="store_true", help="生成缩略图拼版（需 Pillow）")
     p.set_defaults(func=cmd_images)
@@ -2822,8 +2923,8 @@ def main():
     p.add_argument("--verdicts", help="模型判读结果 verdicts.json")
     p.add_argument("--out", default="report.pdf")
     p.add_argument("--template", help="HTML 模板（可选）")
-    p.add_argument("--input", help="原文 Word 文件：用来写批注版 Word（默认按 findings.json 里的文件名找）")
-    p.add_argument("--no-annotate", action="store_true", help="不写批注版 Word（<原文件名>.geng-comments.docx）")
+    p.add_argument("--input", help="原文 Word 或 PDF：用来写批注版（默认按 findings.json 里的文件名找）")
+    p.add_argument("--no-annotate", action="store_true", help="不写批注版（<原文件名>.geng-comments.docx 或 .pdf）")
     p.set_defaults(func=cmd_report)
 
     args = ap.parse_args()

@@ -22,12 +22,13 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.10: check the revised paper against last time.** Give your AI assistant the revised paper and the last result: the
-> report gains a section that lists which signals are gone, still there, changed in their numbers, or new. Unchanged
-> signals keep their earlier verdict, so only the changed and new ones need judging. Checks that did not run this time
-> (offline, or no raw data) are listed separately and never count as solved. `.doc`, `.wps`, `.rtf` and `.odt` papers can now be
-> checked directly: a copy is converted with the Word, WPS or LibreOffice on the computer, and the original is not touched.
-> [How to use it →](#-install-and-use)
+> **New in v1.11: check a PDF directly.** The script reads tables, landscape pages, text and references out of the PDF
+> itself, then runs the same checks as for a Word file. Every signal names its page, and an annotated copy of the PDF
+> highlights the numbers and sentences concerned. Tables whose columns do not line up are never guessed: they are listed
+> and saved as pictures for the AI to look at. [See it →](#-sample-report)
+>
+> v1.10: check a revised paper against the last result (gone, still there, changed, new); `.doc`, `.wps`, `.rtf` and `.odt`
+> papers can be checked directly.
 >
 > v1.9: a redesigned report with signal counts and review progress, and an annotated Word copy with each signal as a comment.
 >
@@ -46,7 +47,7 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 > meant for authors checking their own work, never for hiding misconduct.
 
 geng-skills is a pre-submission research-integrity **self-check** skill for AI assistants (Claude Code, Codex,
-OpenCode, Cursor, GitHub Copilot…). It reads LaTeX (`.tex` or a project folder) and Word (`.docx`, `.doc`, also `.wps`, `.rtf`, `.odt`) papers and
+OpenCode, Cursor, GitHub Copilot…). It reads LaTeX (`.tex` or a project folder) and Word (`.docx`, `.doc`, also `.wps`, `.rtf`, `.odt`) and PDF papers and
 produces a PDF report. Deterministic scripts flag candidate problems; the AI model reviews each one (including
 looking at the images) and writes the verdicts. Nothing in the report is a finding of misconduct.
 
@@ -65,6 +66,13 @@ looking at the images) and writes the verdicts. Nothing in the report is a findi
 > verdict; signals judged explainable come last. A Word paper also gets an annotated copy with the same signals as
 > comments. The report is in Chinese.
 
+A PDF paper gets a copy with highlights; click one to read the note (red high, orange medium, yellow low):
+
+![annotated PDF](docs/assets/annotated-pdf.png)
+
+> [testdoc/clinical_paper.pdf](testdoc/clinical_paper.pdf) is the same manuscript exported by Word; it gives exactly the
+> same signals as the Word file.
+
 ## 🚀 Install and use
 
 Install by telling your AI assistant:
@@ -80,7 +88,9 @@ is gone only means the script no longer finds it; make sure the number was corre
 
 Optional dependencies: `pip install -r requirements.txt` (Pillow, reportlab, python-docx for the annotated Word copy,
 PyMuPDF). For a `.docx` paper the report step also writes `<name>.geng-comments.docx`, a copy with every signal as a
-Word comment; `--no-annotate` turns it off.
+Word comment; for a `.pdf` it writes `<name>.geng-comments.pdf` with highlights. `--no-annotate` turns it off. PDF papers
+need PyMuPDF. If you have the LaTeX or Word source, use it: a PDF holds no table structure, so rows and columns are
+rebuilt from positions and less can be checked.
 
 ## 🔍 What it checks
 
@@ -185,6 +195,13 @@ in figures cannot be checked by the script, and text extracted from PDFs loses t
 from source" signal always needs a look at the original. The comparison with the last check compares script signals
 only and does not judge whether a correction is right. Old formats need Word, WPS or LibreOffice on the computer; the
 WPS conversion has not been tried on a computer with WPS yet.
+
+PDF papers: scans without a text layer are refused (no OCR). A table without rules is read only when it stands right
+under its caption, lines up well and is mostly numbers; text-only tables are not read; every table that was not read is
+listed. Superscript citation numbers are not used for the citation checks. Compared row by row with the LaTeX source of
+arXiv papers, 16 of the 22 comparable papers had at least 95% of the extracted number rows identical to the source; the other
+six had 41–86%, partly because their source uses custom macros, partly because the tables are complicated. Check a
+signal from a PDF against the page before acting on it.
 
 ## 📄 License
 

@@ -46,7 +46,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import refs_check
 
 VERSION = "1.5.0"
-USER_AGENT = "geng-skills/1.10 (+https://github.com/HoneyMeta/geng-skills)"
+USER_AGENT = "geng-skills/1.11 (+https://github.com/HoneyMeta/geng-skills)"
 EPS = 1e-9
 
 # ---------------------------------------------------------------------------
@@ -529,6 +529,14 @@ def analyze_table(t, names):
             groups[i] = group
         elif rows[i] and rows[i][0]["text"] and not any(c["value"] is not None for c in rows[i]):
             group += 1
+    if group == 0 and data_idx:  # the same methods listed again: a second dataset under the first, without a heading row
+        top, seen = _clean_label(rows[data_idx[0]][0]["text"]), []
+        for i in data_idx:
+            label = _clean_label(rows[i][0]["text"])
+            if label == top and len(seen) >= 2 and re.search(r"[^\W\d]", top):
+                group, seen = group + 1, []
+            seen.append(label)
+            groups[i] = group
     lower_names = [n.lower() for n in names]
     roles = {}
     for i in data_idx:

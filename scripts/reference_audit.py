@@ -31,6 +31,8 @@ from datetime import date
 NUM_PREFIX_RE = re.compile(r"^\s*(?:\[\s*(\d{1,4})\s*\]|［\s*(\d{1,4})\s*］|(\d{1,4})[.、．]\s+|\(\s*(\d{1,4})\s*\)\s*)")
 TYPE_CODE_RE = re.compile(r"\[(J|C|M|D|R|S|P|N|A|G|Z|EB|DB|CP|DS|CM)(?:/OL)?\]", re.I)
 YEAR_RE = re.compile(r"(?<![\d.\-/])((?:18|19|20)\d\d)([a-z])?(?!\d)")
+# "Tham, Y.; and Cheng, C. 2014. Global prevalence … through 2040." (ACL / AAAI / ACM): the year right after the authors
+AFTER_AUTHORS_YEAR_RE = re.compile(r"[^\d“”\"]{3,300}?[.\w]\s((?:18|19|20)\d\d)([a-z])?\.\s+(?=\S.{10})")
 APA_YEAR_RE = re.compile(r"\(\s*((?:18|19|20)\d\d)([a-z])?(?:\s*,\s*[A-Za-z]+\.?(?:\s+\d{1,2})?)?\s*\)")
 ARXIV_RE = re.compile(r"(?:arXiv\s*[:：]?\s*|arxiv\.org/(?:abs|pdf)/)(\d{2})(\d{2})\.(\d{4,5})(v\d+)?", re.I)
 ARXIV_OLD_RE = re.compile(r"(?:arXiv\s*[:：]?\s*|arxiv\.org/(?:abs|pdf)/)([a-z\-]+(?:\.[A-Z]{2})?)/(\d{2})(\d{2})(\d{3})", re.I)
@@ -164,16 +166,20 @@ def parse_reference(raw, index=None, key=None):
 
     type_match = TYPE_CODE_RE.search(work)
     year, year_suffix = None, ""
-    apa = APA_YEAR_RE.search(work)
-    if apa and apa.start() <= 300:
+    apa = APA_YEAR_RE.search(work) or AFTER_AUTHORS_YEAR_RE.match(work)
+    if apa and re.search(r"\b(?:number|no\.?|paper|article|abstract|in|by|through|until|since)\s$", work[:apa.start(1)], re.I):
+        apa = None  # "In ISMRM Annual Meeting, number 1911. ISMRM, 2024"
+    if apa and apa.start(1) <= 300:
         year, year_suffix = int(apa.group(1)), apa.group(2) or ""
     else:
-        candidates = list(YEAR_RE.finditer(work))
+        found = list(YEAR_RE.finditer(work))
+        # "53(4):2019–2045": page numbers, not years
+        candidates = [m for m in found if not re.match(r"\s*[-–—]\s*\d", work[m.end():]) and not re.search(r"\d\s*[-–—]\s*$", work[:m.start()])] or found
         if type_match is not None:
             after = [m for m in candidates if m.start() > type_match.end()]
             pick = after[0] if after else (candidates[-1] if candidates else None)
         else:
-            vancouver = [m for m in candidates if re.match(r"\s*;", work[m.end():])]
+            vancouver = [m for m in candidates if re.match(r"\s*(?:[A-Z][a-z]{2,8}\.?(?:\s\d{1,2})?)?\s*;", work[m.end():])]
             pick = vancouver[0] if vancouver else (candidates[-1] if candidates else None)
         if pick:
             year, year_suffix = int(pick.group(1)), pick.group(2) or ""
@@ -273,7 +279,7 @@ PUBLISHER_BRANDS = [
                           r"Climate\s+Change|Sustainability|Human\s+Behaviour|Reviews\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?))?$|"
                           r"^Nat\.?\s+(?:Commun|Med|Methods|Genet|Biotechnol|Mater|Phys|Chem|Neurosci|Mach\.?\s+Intell|Electron)\.?$", re.I), {"10.1038"}),
     ("Science", re.compile(r"^Science(?:\s+(?:Advances|Translational\s+Medicine|Robotics|Immunology|Signaling))?$|^Sci\.?\s+(?:Adv|Transl\.?\s+Med|Robot)\.?$", re.I), {"10.1126"}),
-    ("PNAS", re.compile(r"\bPNAS\b|Proceedings\s+of\s+the\s+National\s+Academy\s+of\s+Sciences|Proc\.?\s+Natl\.?\s+Acad\.?\s+Sci", re.I), {"10.1073"}),
+    ("PNAS", re.compile(r"\bPNAS\b(?!\s+Nexus)|Proceedings\s+of\s+the\s+National\s+Academy\s+of\s+Sciences|Proc\.?\s+Natl\.?\s+Acad\.?\s+Sci", re.I), {"10.1073"}),
     ("PLOS", re.compile(r"\bPLo?S\s+(?:ONE|One|Biology|Medicine|Genetics|Pathogens|Computational|Neglected)", re.I), {"10.1371"}),
     ("Frontiers", re.compile(r"^Front(?:iers)?\.?\s+(?:in\s+)?[A-Z]", re.I), {"10.3389"}),
     ("Physical Review", re.compile(r"\bPhys(?:ical)?\.?\s+Rev(?:iew)?\.?\b(?!\s+of\s+Modern)", re.I), {"10.1103"}),

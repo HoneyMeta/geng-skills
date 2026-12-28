@@ -2,7 +2,7 @@
 name: geng-skills
 description: >-
   论文投稿前的科研诚信自检（self-check）。从【数值数据异常】【报告统计量】【表格算术】【参考文献】【对比方法】【图像 PS 痕迹】
-  几个方向，检查 LaTeX / Word 论文中的常见问题信号——末位数字异常、Benford 偏离、等差数列、重复数据块/行、
+  几个方向，检查 LaTeX / Word / PDF 论文中的常见问题信号——末位数字异常、Benford 偏离、等差数列、重复数据块/行、
   GRIM/GRIMMER 均值与标准差不自洽、正文与表格数字不一致、原始数据（xlsx/csv）中的重复行列与末位异常、t/F/r/χ2/z 检验的 p 值对不上、p 值在 0.05 下方堆积、扭曲短语、引用编号与参考文献不符、
   表格里 n(%) 与样本量对不上、合计/均值算不出来、分组人数加起来不等于总数、两组比较表（均值±SD、n(%)）的 t/χ2 按汇总数据重算不符、自由度超过样本量、
   OR/HR/RR 的置信区间与 P 值互相矛盾、显著性星号与系数/标准误/相关系数对不上、相关矩阵不成立（|r|>1）、偏 η²/R² 与 F 值不符、
@@ -16,7 +16,7 @@ description: >-
   灵感来自"耿同学"的学术打假方法。当用户要检查论文数据/图片/对比实验是否有造假或虚报风险、做投稿前诚信自查、
   要生成数据完整性/图像取证报告，或改完论文后想和上次的自检结果对比时使用。
 license: MIT
-compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺寸/拼版/近重复检测）、reportlab（PDF 报告）、python-docx 1.2+（Word 批注版副本）、PyMuPDF（PDF 矢量图预览、被引论文 PDF 转文本）均为可选；--verify-refs 需要联网访问 api.crossref.org；--fetch-baselines 需要联网访问 export.arxiv.org / arxiv.org、api.openalex.org、api.crossref.org、api.github.com 及文中的代码/数据链接。两者都必须先征得用户同意。
+compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺寸/拼版/近重复检测）、reportlab（PDF 报告）、python-docx 1.2+（Word 批注版副本）、PyMuPDF 1.23+（检查 PDF 论文时必需；也用于矢量图预览、被引论文 PDF 转文本）均为可选；--verify-refs 需要联网访问 api.crossref.org；--fetch-baselines 需要联网访问 export.arxiv.org / arxiv.org、api.openalex.org、api.crossref.org、api.github.com 及文中的代码/数据链接。两者都必须先征得用户同意。
 ---
 
 # geng-skills · 论文诚信自检
@@ -27,7 +27,7 @@ compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺�
 
 ## 适用场景
 
-- 用户给出 `.docx` / `.doc` / `.wps` / `.tex` 文件或 LaTeX 工程目录，想检查数据/图片是否有造假风险。
+- 用户给出 `.docx` / `.doc` / `.wps` / `.pdf` / `.tex` 文件或 LaTeX 工程目录，想检查数据/图片是否有造假风险。
 - 用户想在投稿/送审前做一次科研诚信自查。
 - 用户想要一份数据完整性 + 图像取证的 PDF 报告。
 - 用户按上次的报告改完了论文，想知道哪些问题没了、哪些还在（v1.10：见步骤 5）。
@@ -54,14 +54,24 @@ compatibility: Python 3.9+. 数据与文本检查零依赖；Pillow（图片尺�
 pip install -r requirements.txt   # Pillow（图片尺寸/拼版）、reportlab（PDF）、PyMuPDF（可选）
 ```
 缺 `reportlab` 时报告自动降级为 HTML；缺 `Pillow` 时跳过尺寸/拼版但仍能抽图；
-缺 `PyMuPDF` 时 LaTeX 的 PDF 矢量图不渲染预览（仍会抽出原文件）。
+缺 `PyMuPDF` 时不能检查 PDF 论文，LaTeX 的 PDF 矢量图不渲染预览（仍会抽出原文件）。
 
 ### 步骤 1 · 数据取证
 ```
-python scripts/geng_check.py data --input <paper.docx|paper.tex|latex_dir> --out findings.json
+python scripts/geng_check.py data --input <paper.docx|paper.pdf|paper.tex|latex_dir> --out findings.json
 ```
 `.doc` / `.wps` / `.rtf` / `.odt`（v1.10）直接传给 `--input` 即可：脚本用电脑上的 Word、WPS 或 LibreOffice 把副本转成
 `<原文件名>.converted.docx`，写在 `--out` 所在目录（可能要一两分钟），原文件不动。转换失败时把提示转告用户，请用户另存为 `.docx`；不要自己改用别的工具转换。
+
+**PDF 论文（v1.11，需要 PyMuPDF）**也直接传给 `--input`。**用户手里有 `.tex` 或 `.docx` 原稿时，请用原稿**：PDF 里没有表格结构，
+行列是按位置重新拼出来的。脚本把正文、表格、题注、参考文献读成 `<原文件名>.converted.docx`（写在 `--out` 所在目录），后面的检查都一样：
+- 每条 finding 带 `page`（PDF 第几页）。位置里的 `#表N` 只数读出来的表，**不一定是论文里的 Table N**；论文里的表号在
+  `convertedFrom.pdf.tables[N-1].label`，报告里会写成“（PDF 第 14 页，原文 TABLE XI）”。对用户说话时用论文里的表号和页码。
+- **没读成的表格没有检查**：行列对不齐的表（`convertedFrom.pdf.unreadTables`）和有题注却没找到表格的页（`captionsWithoutTable`）
+  会在终端和报告里列出来，并渲染成图片放在 `<原文件名>.unread_tables/`。请逐张打开看，按上面同样的规则（合计、百分比、重复行、加粗）人工核对，
+  把看到的问题写进 `overallAssessment`；没看就如实说这几张表没有检查。
+- 信号先对照 PDF 原文再判读：PDF 读错行列也会产生信号，数字和原文不一致时判"可解释"并写明"PDF 读取有误"。
+- 没有文字层的扫描件、加密的 PDF 会直接拒绝并说明原因；不要自己 OCR 后再送检，OCR 认错的数字会变成假信号。
 
 产出 `findings.json`，每条 finding 含 `type / severity / location / stat / explanation`。
 LaTeX 多文件工程请直接把**主 .tex** 传给 `--input`（会自动展开 `\input` / `\include`）；
@@ -254,6 +264,8 @@ python scripts/geng_check.py images --input <...> --out-dir extracted_images --c
 `exactDuplicateFiles` + `reusedImages` + `nearDuplicates`）、`_contact_sheet.png`（缩略图拼版，便于横向比对）、
 `_near_dup_*.png`（每对近重复区域并排对照，第二张已按检测到的旋转/镜像方向摆正）。
 LaTeX 的 PDF 矢量图在装了 PyMuPDF 时会渲染出 `*.preview.png`，看预览图即可。
+PDF 论文（v1.11）抽出的是嵌在里面的原图，文件名 `pNNN_MM.png` 里是页码；被切成条的图会拼回一张，图题旁边的矢量图渲染成图片，
+重复出现的 logo、小图标和整页背景跳过（`skippedImages`）。
 
 然后**你亲自看图**：逐张打开 `extracted_images/` 下的图片（以及拼版图），按
 [references/image_red_flags.md](references/image_red_flags.md) 的清单判断：
@@ -315,6 +327,8 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 挂在对应的单元格、句子、表题或参考文献条目上；判读为"可解释"的不批注；原文件不动。原文默认按 findings.json 里的文件名
 在当前目录和 findings.json 所在目录找，找不到时用 `--input` 指定；不需要时加 `--no-annotate`。需要 `python-docx>=1.2`，
 没装时报告照常生成，终端会提示未生成批注版。把两个文件都交给用户：报告看全貌，批注版在 Word 里逐条改。
+原文是 PDF 时（v1.11），批注版是 `<原文件名>.geng-comments.pdf`：对应的数字、句子或条目加上按风险着色的高亮，点开是同样的批注；
+全文性的信号放在第一页左上角的便签里。任何 PDF 阅读器都能看，原文件不动。
 **判读要先写完再生成报告**：没写 verdicts.json 时报告开头会写"模型尚未判读，以下只是脚本筛出的信号"，批注也会注明"尚未判读"。
 
 ### 步骤 5 · 改完再查（v1.10）
@@ -369,6 +383,8 @@ python scripts/geng_check.py data --input <修改稿> --out findings2.json --pre
   这些条目不触发离线信号，但仍在档案里供你核对。离线规则抓不到"格式完美但根本不存在"的文献，那要靠步骤 1d 联网核对。
 - Crossref 收录以外的文献（多数中文期刊、书籍、学位论文、网页）联网也核对不了，查不到≠不存在。
 - 数据检查依赖能从 docx 表格 / LaTeX `tabular` 中解析出数值；图片里的数据、公式渲染的数值无法读取。
+- PDF 里的表格靠横线、列间空白和文字位置重建，没有横线的表只有紧跟在表题下面、列对得很齐、以数字为主时才读，其余的和全是文字的表读不出来（会列出，不会猜）；上标形式的引用编号（`结果¹²`）不用于引用核对；
+  挨得很近的两个列标题可能留在同一格。扫描件不支持。有原稿时用原稿查得更全。
 - 正文 GRIM/GRIMMER 只覆盖同一句里写明 n 的报告；正文与表格的比对只抓相邻数字对调这类笔误，不判断数字含义。
 - 对比方法核查只覆盖能对应到参考文献的基线。付费墙论文、扫描版 PDF、数字只出现在图里的结果，脚本核对不了，要靠你检索或请作者核对；
   排行榜（Papers with Code 等）的数字可能与论文不同，以论文原文为准并注明版本；PDF 抽出的文本会丢表格结构，"原文同一行"只是近似；

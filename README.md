@@ -4,7 +4,7 @@
 
 <h3>在被别人打假之前，先用同样的方法检查自己的论文</h3>
 
-<p>投稿前科研诚信自检 Skill：读 LaTeX / Word 论文，做数据取证、p 值重算、参考文献与对比方法核查、图像近重复检测，<br/>
+<p>投稿前科研诚信自检 Skill：读 LaTeX / Word / PDF 论文，做数据取证、p 值重算、参考文献与对比方法核查、图像近重复检测，<br/>
 <b>脚本只筛信号，AI 模型负责判读</b>，最后导出一份 PDF 报告。</p>
 
 [![Stars](https://img.shields.io/github/stars/HoneyMeta/geng-skills?style=flat-square&logo=github&color=yellow)](https://github.com/HoneyMeta/geng-skills/stargazers)
@@ -21,11 +21,11 @@
 </div>
 
 > [!TIP]
-> **v1.10「改完再查一遍」**：把改过的论文和上次的结果一起给 AI，报告多一节“和上次相比”：哪些信号不再出现、哪些还在、
-> 哪些数字变了、哪些是新出现的。没变的信号沿用上次判读，只需要判读变了的和新的。没联网或没给原始数据而没查到的，会单独列出，不算已解决。
-> 另外，`.doc`、`.wps`、`.rtf`、`.odt` 可以直接检查，不用先另存为 `.docx`（调用电脑上的 Word、WPS 或 LibreOffice 转换，原文件不动）。
-> [怎么用 →](#-使用)
+> **v1.11「PDF 直接查」**：手里只有 PDF 也能检查了。脚本自己把表格、横排页、正文和参考文献从 PDF 里读出来，后面的检查和 Word 稿一样；
+> 每条信号写明在第几页，并另存一份批注版 PDF，用高亮标出对应的数字和句子。行列对不齐的表格不会硬猜，会单独列出来，并截成图片让 AI 看。
+> [效果图 →](#-报告示例)
 >
+> v1.10：改完再查一遍，报告写明哪些信号不再出现、哪些还在、哪些变了；`.doc`、`.wps`、`.rtf`、`.odt` 可以直接检查。
 > v1.9：报告重新排版，开头是风险个数和判读进度；Word 论文另有批注版副本，每条信号挂在原文对应位置。
 > v1.8：临床表和实验表少报假警（88 篇公开论文实测，高风险 49 → 11 篇）。
 > v1.7：正文数字不参与末位检验；没写自由度的 t / χ²、一般资料表、回归表与方差分析表。
@@ -47,6 +47,12 @@
 > 然后是逐条信号：说明、关键数字、模型判读，判读为"可解释"的单列在后面。
 > Word 论文还会得到一份批注版副本，同样的信号挂在原文对应位置。
 
+PDF 论文的批注版用高亮标出对应的数字和句子，点开就是说明（橙色为中风险，黄色为低风险，红色为高风险）：
+
+![批注版 PDF 示例](docs/assets/annotated-pdf.png)
+
+> 同一份测试稿用 Word 导出的 [testdoc/clinical_paper.pdf](testdoc/clinical_paper.pdf)，查出的信号和 Word 版完全相同。
+
 ## 📦 安装
 
 本 skill 面向 AI 编程助手（Claude Code / Codex / OpenCode / Cursor / GitHub Copilot 等）。直接对你的 AI 说：
@@ -61,18 +67,19 @@ AI 会把本仓库拉取到它的 skills 目录，装好后重启客户端即可
 可选增强依赖（图片处理与近重复检测 + PDF 报告 + PDF 矢量图预览）：
 
 ```bash
-pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、python-docx（Word 批注版）、PyMuPDF（可选）；缺失会自动降级
+pip install -r requirements.txt   # Pillow（图片）、reportlab（PDF）、python-docx（批注版）、PyMuPDF（检查 PDF 论文时必需）；其余缺失会自动降级
 ```
 > 数据与文本检查零依赖即可运行（Python 3.9+，docx 用标准库解析）。
 
 ## 🚀 使用
 
-安装后，把论文（`.docx` / `.doc` / `.wps` / `.tex` / LaTeX 工程目录）交给 AI，然后说：
+安装后，把论文（`.docx` / `.doc` / `.wps` / `.pdf` / `.tex` / LaTeX 工程目录）交给 AI，然后说：
 
 > **使用 geng-skills 这个技能** 检查我这篇论文有没有数据/图像造假风险
 
 AI 会按技能流程自动：抽数据跑取证统计、重算正文 p 值、检查参考文献 → 核对对比方法（找被引原文对数值）→ 抽图片、跑近重复检测并用视觉判读 PS 痕迹 → 生成 PDF 报告。
 Word 论文还会多一份批注版副本 `论文.geng-comments.docx`，在 Word 里打开就能看到每条信号挂在哪个单元格、哪句话上（原文件不会被改动）。
+PDF 论文得到的是 `论文.geng-comments.pdf`。有 LaTeX 或 Word 原稿时请给原稿：PDF 里没有表格结构，行列是按位置拼出来的，查得不如原稿全。
 
 按报告改完以后，再查一遍：
 
@@ -121,7 +128,7 @@ python scripts/geng_check.py grimmer --mean 3.00 --sd 0.85 --n 5 --decimals 2
 python scripts/geng_check.py sprite --mean 2.0 --sd 3.0 --n 20 --min 1 --max 7
 # 4) 生成报告（合并 AI 判读 verdicts.json）
 python scripts/geng_check.py report --findings findings.json --verdicts verdicts.json --out report.pdf --input paper.docx
-#    Word 原文时另写批注版 paper.geng-comments.docx（不要可加 --no-annotate）
+#    另写批注版 paper.geng-comments.docx；原文是 PDF 时为 .geng-comments.pdf（不要可加 --no-annotate）
 ```
 </details>
 
@@ -129,7 +136,7 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
 
 ## ✨ 能查什么
 
-支持 **LaTeX**（`.tex` / 工程目录）与 **Word**（`.docx`），从以下几个方向检查常见问题信号，最终导出 **PDF 报告**：
+支持 **LaTeX**（`.tex` / 工程目录）、**Word**（`.docx`）与 **PDF**（v1.11），从以下几个方向检查常见问题信号，最终导出 **PDF 报告**：
 
 - **数值数据异常**：末位数字分布、Benford 定律、完美等差数列、重复数据块、重复行、GRIM 均值自洽、SPRITE-lite 标准差可能性。
   v1.7 起只查表格和原始数据：正文里的章节号、年份、超参数不是测量值，不再参与末位数字和 Benford；整张表一半以上的数末位相同
@@ -234,6 +241,8 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
   （type / severity / location / stat / explanation），以及样本量台账 `sampleSizes`；加 `--previous` 时每条信号带 `previous`（没变 / 变了 / 新出现），
   不再出现的和这次没查的在 `recheck` 里。
 - `<原文件名>.converted.docx`（v1.10，仅旧格式原稿）— 从 `.doc` / `.wps` / `.rtf` / `.odt` 转出来的副本，检查和批注都基于它。
+  PDF 论文（v1.11）也会生成这份副本，方便核对脚本把表格读成了什么样；批注写在 PDF 上。
+- `<原文件名>.unread_tables/`（v1.11，仅 PDF）— 没读成的表格截图。这些表脚本没有检查，由 AI 看图核对。
 - `findings.references.json` — 参考文献核查档案：每条文献的解析结果、离线信号、引用它的正文句子、核对优先级、检索链接。
 - `findings.baselines.json` — 对比方法档案：对比表、本文方法与各基线的数值、引用与对应文献、检索链接、数据集描述、代码/数据链接；
   加 `--fetch-baselines` 时还有原文解析结果与逐个数值的核对，原文文本在 `baseline_sources/`。
@@ -244,12 +253,16 @@ python scripts/geng_check.py report --findings findings.json --verdicts verdicts
   判读为可解释的信号、对比方法核查、参考文献核查、图表编号（排版类）、图像判读、免责声明。
 - `<原文件名>.geng-comments.docx`（v1.9，仅 Word 原文）— 批注版副本：每条信号是一条批注，挂在对应的单元格、句子、表题或参考文献条目上；
   判读为"可解释"的不批注；原文件不动。需要 `python-docx>=1.2`，没有时报告照常生成，只是提示未生成批注版。
+- `<原文件名>.geng-comments.pdf`（v1.11，仅 PDF 原文）— 批注版副本：对应的数字、句子或条目加高亮，点开是同样的说明；原文件不动。
 
 ## ⚠️ 限制
 
 - 图像仅做**篇内**比对，不做跨论文/全库比对（需 ImageTwin、Proofig 等外部数据库）；近重复检测只看照片类子图，
   子图内部的局部克隆仍靠看图。
 - “和上次相比”只比较两次脚本信号，不判断改得对不对；两版用的 geng-skills 版本不同时，信号增减也可能来自规则变化（报告会提示）。
+- PDF 论文：没有文字层的扫描件不支持；没有横线的表只有列对得很齐、以数字为主时才读，纯文字表不读，没读成的都会列出来；
+  上标形式的引用编号不用于引用核对。拿有 LaTeX 源码的 arXiv 论文逐行比对过表格：能比对的 22 篇里，16 篇读出来的数字行 95% 以上与源码一致，
+  另外 6 篇在 41%–86%（有的是源码用了自定义宏比不上，有的是表格确实复杂）。所以 PDF 查出的信号请先对照原文。
 - 旧格式要靠电脑上的 Word、WPS 或 LibreOffice 转换；WPS 的转换还没在装了 WPS 的电脑上实测。
 - 依赖能从表格 / `tabular` 解析出数值；图片里的数据无法读取。
 - 正文 GRIM/GRIMMER 只检查同一句写明 n、且上下文说明是整数数据的报告；正文与表格只比对相邻数字对调这类笔误。

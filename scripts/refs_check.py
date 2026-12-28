@@ -96,8 +96,10 @@ def check_tortured_phrases(text, source_label):
 # ---------------------------------------------------------------------------
 
 REF_HEADING_RE = re.compile(r"^\s*(?:(?:\d+(?:\.\d+)*|[IVX]+|第[一二三四五六七八九十\d]+章)[.、．]?\s*)?(?:参考文献|参 考 文 献|references|bibliography|literature cited|works cited)\s*[:：]?\s*$", re.I)
+APPENDIX_RE = re.compile(r"^\s*(?:附\s*录|appendix|supplementary)", re.I)
 REF_END_RE = re.compile(r"^\s*(?:致\s*谢|附\s*录|作者简介|攻读.{0,12}期间|acknowledg(?:e)?ments?|appendix|supplementary)", re.I)
 ENTRY_NUMBER_RE = re.compile(r"^\s*(?:\[(\d{1,4})\]|［(\d{1,4})］|(\d{1,4})[.、]\s)")
+CITE_RANGE_RE = re.compile(r"[\[［]\s*(\d{1,4})\s*[\]］]\s*[-–—~]\s*[\[［]\s*(\d{1,4})\s*[\]］]")  # IEEE style: [27]–[31]
 CITE_BRACKET_RE = re.compile(r"[\[［]\s*(\d{1,4}(?:\s*[-–—~,，、]\s*\d{1,4})*)\s*[\]］]")
 DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s,;\"'<>\]}]+)", re.I)
 
@@ -111,13 +113,18 @@ def split_plain_references(full_text):
             start = i  # keep the last heading: a TOC entry "参考文献" may come first
     if start is None:
         return full_text or "", []
-    entries = []
-    for line in lines[start + 1:]:
-        if REF_END_RE.match(line):
+    entries, appendix, inside = [], [], False
+    for i, line in enumerate(lines[start + 1:], start + 1):
+        if REF_END_RE.match(line):  # an appendix after the list is part of the paper; thanks and the author's CV are not
+            for later in lines[i:]:
+                if REF_END_RE.match(later):
+                    inside = bool(APPENDIX_RE.match(later))
+                if inside:
+                    appendix.append(later)
             break
         if line.strip():
             entries.append(line.strip())
-    return "\n".join(lines[:start]), entries
+    return "\n".join(lines[:start] + appendix), entries
 
 
 def expand_citation_numbers(group):
@@ -190,12 +197,19 @@ def is_interval_bracket(text, m):
     return False
 
 
-def check_numeric_citations(body_text, entries, source_label):
+def cited_numbers(text):
     cited = []
-    for m in CITE_BRACKET_RE.finditer(body_text or ""):
-        if is_interval_bracket(body_text, m):
-            continue
-        cited.extend(expand_citation_numbers(m.group(1)))
+    for m in CITE_BRACKET_RE.finditer(text or ""):
+        if not is_interval_bracket(text, m):
+            cited.extend(expand_citation_numbers(m.group(1)))
+    for m in CITE_RANGE_RE.finditer(text or ""):
+        cited.extend(expand_citation_numbers(f"{m.group(1)}-{m.group(2)}"))
+    return cited
+
+
+def check_numeric_citations(body_text, entries, source_label, table_text=""):
+    """table_text: a method cited only in a table ("HANet [49]") is cited too."""
+    cited = cited_numbers(body_text)
     if not cited or not entries:
         return []
     numbers = {entry_number(e, i + 1) for i, e in enumerate(entries)}
@@ -209,7 +223,7 @@ def check_numeric_citations(body_text, entries, source_label):
             "stat": {"citedNumbers": beyond[:30], "referenceCount": len(entries)},
             "explanation": "正文引用的编号在参考文献列表中找不到对应条目，可能是列表被删减、编号错位或引用了不存在的文献。",
         })
-    never = sorted(numbers - set(cited))
+    never = sorted(numbers - set(cited) - set(cited_numbers(table_text)))
     if never and len(never) <= max(3, len(entries) // 2):
         findings.append({
             "type": "reference_never_cited",
@@ -297,7 +311,7 @@ def check_latex_citations(cited, entries, source_label):
 # Crossref verification (opt-in, network)
 # ---------------------------------------------------------------------------
 
-USER_AGENT = "geng-skills/1.10 (+https://github.com/HoneyMeta/geng-skills)"
+USER_AGENT = "geng-skills/1.11 (+https://github.com/HoneyMeta/geng-skills)"
 
 
 def crossref_get(url, mailto=None, timeout=20):

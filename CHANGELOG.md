@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.11.0 (2026-12-27)
+
+Check a PDF paper directly, with the signals marked in a copy of the PDF.
+
+- PDF input: `data`, `images` and `report` accept `.pdf` (needs PyMuPDF 1.23+). `scripts/pdf_source.py` (new) rebuilds paragraphs,
+  captions, tables and the reference list from the positions on the page and writes them to `<name>.converted.docx`; from there on
+  every check is the same as for a Word paper.
+  - Tables: three-line and boxed tables, grouped headers, labels spanning rows, landscape pages, stars and exponents. A
+    captioned table without any lines is read only when its columns line up and it is mostly numbers.
+  - Tables whose columns do not line up are never guessed. They are listed in the terminal and in the report ("PDF 里没有检查到的内容")
+    and saved as pictures in `<name>.unread_tables/`, so that the model can look at them.
+  - Margin line numbers of submission templates, running heads and page numbers are dropped.
+  - Scans without a text layer, encrypted and damaged files are refused with a reason.
+- Every signal from a PDF has `page`; the report writes the page and the table number used in the paper.
+- Annotated PDF (`scripts/pdf_comments.py`, new): `<name>.geng-comments.pdf` highlights the numbers, sentences or entries concerned,
+  coloured by severity, with the same notes as the Word comments. Signals on one spot share one mark. The original file is not changed.
+- Pictures from a PDF (`scripts/pdf_images.py`, new): embedded originals with reuse counts, strips joined, vector figures
+  rendered; repeated logos, small icons and page backgrounds are skipped.
+- Fewer false signals, for Word and LaTeX papers as well:
+  - references: `[27]–[31]` counts as a range, citations inside tables count as cited, `2019–2045` as a page range and
+    `number 1911` as a paper number are not years, the year right after the authors is used (AAAI/ACL style), PNAS Nexus is not PNAS;
+  - an appendix after the reference list is now checked like the rest of the text;
+  - numbering: captions longer than 220 characters, "Fig 1" without a dot, and "Fig. 3b is …" as a sentence;
+    duplicate captions are compared over the full title;
+  - "bold is not the best": methods listed again for a second data set are compared within their own block.
+- A place that names two tables no longer repeats the file name.
+- `testdoc/clinical_paper.pdf`: the sample manuscript exported by Word; it gives the same 13 signals as the `.docx`.
+- Python 3.9: `requirements.txt` keeps reportlab below 5.1. Newer versions install on 3.9 but refuse to be imported, so the report
+  silently became HTML.
+- Tests run on GitHub (Windows, macOS, Linux; Python 3.9 and 3.13).
+
+Measured on arXiv papers against their LaTeX source: in 16 of the 22 comparable papers at least 95% of the extracted number rows
+are identical, in the other six 41–86%. Check a signal from a PDF against the page before acting on it, and use the
+LaTeX or Word source when there is one.
+
 ## 1.10.0 (2026-12-23)
 
 Check a revised paper against the last self-check, and read `.doc` / `.wps` / `.rtf` / `.odt`. The checks themselves are

@@ -528,6 +528,8 @@ Wald 对不上而 P 与 B/SE 对得上，多半是 Wald 抄错；OR 与 e^B 对�
 - LaTeX：支持 `tabular / tabular* / tabularx / tabulary / longtable / array / tblr / longtblr / NiceTabular`；
   `\multicolumn`、`\multirow` 只取内容，`\cmidrule(lr){2-4}`、`\\[2pt]`、`\cellcolor` 等排版参数不会被当成数据；
   单个 `.tex` 会递归展开 `\input` / `\include` / `\subfile`。
+- PDF（v1.11）：先认横线（三线表）或单元格框线，再按列间空白和文字位置拼出行列，表头分组、跨两行的行标签、横排页面、星号和指数会归到对应单元格；
+  没有横线的表只在表题正下方、列对得很齐、以数字为主时才读。行列对不齐的表不猜，列入 `convertedFrom.pdf.unreadTables` 并渲染成图片。投稿模板页边的行号、页眉页脚不进正文。
 - 目录输入：只从含 `\documentclass` 的主文件展开；目录里有多个主文件（旧版/备份稿）会告警，
   因为它们会互相造成"重复数据"误报——此时请直接把主 `.tex` 传给 `--input`。
 - "均值 ± SD"、"均值 (SD)" 单元格：均值进本列，SD 单独成一列（位置标注为 `列N(SD)`）参与各项检查。

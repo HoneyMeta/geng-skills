@@ -15,9 +15,11 @@ import re
 KIND = {"图": "图", "figure": "图", "fig": "图", "figs": "图", "figures": "图",
         "表": "表", "table": "表", "tables": "表", "tab": "表"}
 CAPTION_RE = re.compile(r"^\s*(图|表|Figure|FIGURE|Fig\.?|FIG\.?|Table|TABLE|Tab\.)\s*(\d+(?:[.\-–]\d+)?)([a-z])?(?=\s|[.:：、．]|$)(.*)$")
+# "Figure 3: …" with the notes in the same paragraph is often longer than a sentence about Figure 3
+LONG_CAPTION_RE = re.compile(r"^\s*(?:Figure|FIGURE|Fig\.?|FIG\.?|Table|TABLE|Tab\.)\s*\d+(?:[.\-–]\d+)?[a-z]?\s?(?:[:：|]|\.\s|(?<=\s)[A-Z][A-Za-z\-]+\s)")
 CONTINUED_RE = re.compile(r"^\s*续\s*表|\(\s*continued\s*\)|\(\s*cont(?:'d|\.)\s*\)|续$", re.I)
 REF_ZH_RE = re.compile(r"(图|表)\s*(\d+(?:[.\-–]\d+)?)(?:\s*[(（]?[a-z][)）]?)?(?:\s*([-–—~～至到])\s*(?:图|表)?\s*(\d+(?:[.\-–]\d+)?))?")
-REF_EN_RE = re.compile(r"\b(Figs?\.|Figures?|Tables?|Tab\.)\s*(\d+(?:\.\d+)?)(?:[a-z])?(?:\s*([-–—]|to|and|&|,)\s*(\d+(?:\.\d+)?)(?:[a-z])?)?", re.I)
+REF_EN_RE = re.compile(r"\b(Figs?\.?|Figures?|Tables?|Tab\.)\s*(\d+(?:\.\d+)?)(?:[a-z])?(?:\s*([-–—]|to|and|&|,)\s*(\d+(?:\.\d+)?)(?:[a-z])?)?", re.I)
 RANGE_SEP_RE = re.compile(r"^(?:[-–—~～至到]|to)$", re.I)
 CITATION_MARK_RE = re.compile(r"[\[［]\s*\d{1,4}(?:\s*[-–—~,，、]\s*\d{1,4})*\s*[\]］]|\\cite|文献|et\s+al\.|\(\s*[A-Z][a-z]+[^)]{0,40}\d{4}\s*\)")
 BROKEN_FIELD_RE = re.compile(r"错误\s*[!！]\s*(?:未找到引用源|书签未定义|文档中没有指定样式的文字)|Error!\s*(?:Reference source not found|Bookmark not defined|No text of specified style)", re.I)
@@ -54,7 +56,7 @@ def _expand_ref(a, b, sep=""):
 def _captions(lines):
     caps = []
     for i, line in enumerate(lines):
-        if len(line) > 220 or CONTINUED_RE.search(line[:12]) or CONTINUED_RE.search(line):
+        if len(line) > (3000 if LONG_CAPTION_RE.match(line) else 220) or CONTINUED_RE.search(line[:12]) or CONTINUED_RE.search(line):
             continue
         m = CAPTION_RE.match(line)
         if not m:
@@ -63,11 +65,12 @@ def _captions(lines):
         rest = raw_rest.strip()
         # "图3所示…" / "图3中可见…" / "Table 2 shows …" are sentences, not captions ("图2.2 中间结果" is a caption)
         if (re.match(r"^(?:所示|显示|表明|可见|给出|列出)", rest) or re.match(r"^(?:中|为|是|的|和|与|及|、)", raw_rest)
+                or m.group(1) not in ("图", "表") and re.match(r"^\s+[a-z]{2,}\b", raw_rest)  # "Fig. 3b is the ratio of …"
                 or re.match(r"^(?:shows?|lists?|presents?|gives?|summari[sz]es|reports?|and|in|of)\b", rest, re.I)):
             continue
         if len(line) > 80 and re.search(r"[。；]", rest[:-1]):
             continue
-        caps.append({"line": i, "kind": _kind(m.group(1)), "number": _norm_number(m.group(2)), "title": re.sub(r"^[.:：、．\s]+", "", rest)[:120],
+        caps.append({"line": i, "kind": _kind(m.group(1)), "number": _norm_number(m.group(2)), "title": re.sub(r"^[.:：、．\s]+", "", rest),
                      "lang": "zh" if m.group(1) in ("图", "表") else "en", "text": line[:160]})
     # a Chinese caption directly followed by its English twin (or the reverse) counts once
     merged = []

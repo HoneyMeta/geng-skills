@@ -18,3 +18,9 @@ baseline_sources/
 __pycache__/
 *.pyc
 .venv/
+
+# 检查 PDF / 旧格式论文时的产物
+*.converted.docx
+*.geng-comments.docx
+*.geng-comments.pdf
+*.unread_tables/

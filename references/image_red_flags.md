@@ -8,6 +8,8 @@
 >   所以 docx 里"同一张图用在两处"只能靠引用计数发现；LaTeX 里则是同一文件被多次 `\includegraphics`（附各处 caption）。
 >
 > LaTeX 的 PDF 矢量图：装了 PyMuPDF 时会渲染出 `*.preview.png`，看预览图即可；EPS 等无法渲染的格式需提示作者提供位图。
+> PDF 论文（v1.11）：抽出的是嵌在 PDF 里的原图（`pNNN_MM.png`，NNN 是页码），同一张图在几处使用同样计入 `reusedImages`；
+> 出版社常会压缩图片，压缩块状痕迹不是 PS 痕迹。
 
 耿同学准则：**图片可以辩解为"误用"，但不可能"不小心 PS"。** 重点找无法用失误解释的痕迹。
 
