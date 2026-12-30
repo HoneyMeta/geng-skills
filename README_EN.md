@@ -22,10 +22,13 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.11: check a PDF directly.** The script reads tables, landscape pages, text and references out of the PDF
-> itself, then runs the same checks as for a Word file. Every signal names its page, and an annotated copy of the PDF
-> highlights the numbers and sentences concerned. Tables whose columns do not line up are never guessed: they are listed
-> and saved as pictures for the AI to look at. [See it →](#-sample-report)
+> **New in v1.12: check several papers together.** Give it a few of your own papers, or a thesis and its papers, and it finds
+> the same run of numbers and the same picture in two of them: numbers that stand under another name, a photo that was
+> rotated, a chart that was saved again. Both sides are shown next to each other. Only the papers you give are compared,
+> and the comparison runs on your computer. [See it →](#several-papers-together)
+>
+> v1.11: PDF papers can be checked directly, with page numbers and an annotated copy with highlights; tables that do not
+> line up are never guessed, they are listed and saved as pictures for the AI.
 >
 > v1.10: check a revised paper against the last result (gone, still there, changed, new); `.doc`, `.wps`, `.rtf` and `.odt`
 > papers can be checked directly.
@@ -73,6 +76,16 @@ A PDF paper gets a copy with highlights; click one to read the note (red high, o
 > [testdoc/clinical_paper.pdf](testdoc/clinical_paper.pdf) is the same manuscript exported by Word; it gives exactly the
 > same signals as the Word file.
 
+### Several papers together
+
+Each paper looks fine on its own; the repetition only shows side by side:
+
+![cross-paper report](docs/assets/cross-report.png)
+
+> From two invented papers in [testdoc/cross](testdoc/cross). Top: a tissue photo turned by 180° is the liver of the high-dose
+> group in one paper and the lung of the model group in the other. Bottom: the same means and standard deviations are TNF-α in
+> one and IL-1β in the other. A third signal, a survival curve that was saved again, is not in the picture.
+
 ## 🚀 Install and use
 
 Install by telling your AI assistant:
@@ -85,6 +98,12 @@ online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to c
 After revising: **"Use geng-skills to check the revised paper v2.docx again and compare it with the last result"**. A signal that
 is gone only means the script no longer finds it; make sure the number was corrected against the raw data. By hand:
 `geng_check.py data --input v2.docx --out findings2.json --previous findings.json --previous-verdicts verdicts.json`.
+
+Several papers: **"Use geng-skills to check the papers in the folder papers together for reused data and pictures"**. A thesis that
+contains its own papers, or a baseline taken over from the earlier paper, is legitimate; papers that cite each other get a
+lower severity, and the AI judges each case and says why. By hand:
+`geng_check.py cross paper1.docx paper2.pdf thesis.docx --out cross.json` (files of any supported format, or a folder), then
+`geng_check.py report --findings cross.json --verdicts cross_verdicts.json --out cross_report.html`.
 
 Optional dependencies: `pip install -r requirements.txt` (Pillow, reportlab, python-docx for the annotated Word copy,
 PyMuPDF). For a `.docx` paper the report step also writes `<name>.geng-comments.docx`, a copy with every signal as a
@@ -176,6 +195,12 @@ rebuilt from positions and less can be checked.
   proposed method's own numbers appearing in a cited paper, and dead code/data links. Disclosed re-runs (†,
   table notes, "we re-implemented …") are downgraded to info. The report gets a "对比方法核查" table from the
   model's `baselineVerdicts`.
+- **Several papers together** (new in v1.12): runs of table numbers that are identical digit for digit in two papers (also when a
+  column became a row; standard deviations are compared on their own) and pictures used in both. What matters is whether the
+  names agree: the same numbers as TNF-α in one paper and IL-1β in the other are high risk; under the same name they are
+  usually one experiment told twice, which both papers should say; cited baselines, sample sizes and two versions of one
+  manuscript are only listed. Photos are found after resizing, saving again, rotating and mirroring; line, bar and heat-map
+  charts after a change of format, size or margin.
 - **Images**: every figure is extracted; byte-identical files, the same image inserted twice, and (new in v1.2)
   perceptual-hash near-duplicates: figures are split into panels and photo-like panels are compared under
   8 rotations/mirrorings, so resized, re-saved, cropped, rotated or mirrored reuse is found. Side-by-side preview
@@ -184,7 +209,8 @@ rebuilt from positions and less can be checked.
 
 ## ⚠️ Limits
 
-Image comparison is within the paper only (no cross-paper database such as ImageTwin or Proofig);
+Images and numbers are compared within one paper or between the papers you give, never with published literature (that needs
+a database such as ImageTwin or Proofig);
 p-value recomputation needs the full statistic and degrees of freedom in the text, a t or χ² without df (bounds
 only, so small errors pass), a two-group table with known group sizes, or a regression or ANOVA table (multi-group
 mean tables and paired t-test summaries are not covered); digit tests read tables and raw data only; offline reference checks cannot catch a
@@ -195,6 +221,14 @@ in figures cannot be checked by the script, and text extracted from PDFs loses t
 from source" signal always needs a look at the original. The comparison with the last check compares script signals
 only and does not judge whether a correction is right. Old formats need Word, WPS or LibreOffice on the computer; the
 WPS conversion has not been tried on a computer with WPS yet.
+
+Several papers: numbers must be identical digit for digit (rounded or converted values are missed); runs shorter than four values
+(three for a whole row or column), numbers with few digits and evenly spaced ones are not reported. Charts are recognised only
+when the whole picture was reused, not when it was recoloured, cropped or redrawn from the same data. When one paper names things
+in Chinese and the other in English, the AI decides whether they are the same. Unrelated public papers were compared pair by
+pair without a false signal: 65 Word files (2,080 pairs, tables only) and 28 arXiv papers (378 pairs, 904 pictures). Of 270 drawn charts, each saved again in five ways, 82% were
+found; 6 of 810 pairs with the same axes but other data were taken for the same chart, so look at the preview before
+believing a chart signal.
 
 PDF papers: scans without a text layer are refused (no OCR). A table without rules is read only when it stands right
 under its caption, lines up well and is mostly numbers; text-only tables are not read; every table that was not read is

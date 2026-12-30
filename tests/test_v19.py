@@ -72,6 +72,7 @@ def test_every_finding_type_has_a_label_and_a_group():
         types.update(re.findall(r"[\"']type[\"']\s*:\s*[\"']([a-z_]+)[\"']", text))
         types.update(re.findall(r"_finding\(\s*[\"']([a-z_]+)[\"']", text))
     types.discard("")
+    types -= {"cross_table_overlap", "cross_image_reuse"}  # v1.12: signals between papers, they have a report of their own
     assert len(types) > 40
     missing_label = sorted(t for t in types if t not in g.TYPE_LABELS)
     missing_group = sorted(t for t in types if t not in g.GROUP_OF_TYPE and t not in dict.fromkeys(

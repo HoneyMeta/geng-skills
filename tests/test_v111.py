@@ -538,6 +538,3 @@ def test_pnas_nexus_is_not_pnas():
     assert reference_audit.venue_brand("PNAS Nexus")[0] is None
     assert reference_audit.venue_brand("PNAS")[0] == "PNAS"
 
-
-def test_version():
-    assert geng_check.TOOL_VERSION == "1.11.0"

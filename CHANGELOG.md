@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.12.0 (2026-12-30)
+
+Several papers checked together: the same numbers or the same picture in two of them. The checks of a single paper are unchanged,
+apart from the three points at the end.
+
+- `cross paper1.docx paper2.pdf thesis.docx --out cross.json` (or a folder; formats can be mixed; `scripts/cross_check.py`, new).
+  Only the given papers are compared, on this computer. `report --findings cross.json` writes a separate HTML report with both sides
+  next to each other (`scripts/cross_report.py`, new).
+- `cross_table_overlap`: runs of table numbers that are identical digit for digit (four in a row, or a whole row or column of three),
+  also when a column became a row; standard deviations are compared on their own. Runs with too few significant digits and evenly
+  spaced ones are only counted. The names next to the numbers decide the severity:
+  - different names: high;
+  - names that cannot be compared (no header, one Chinese and one English): medium, left to the model;
+  - same names: medium when they make up half of a table, otherwise low; one paper's "ours" under a new name in the other: medium;
+  - baselines shared by two comparison tables, sample sizes, two versions of one manuscript or a thesis containing the paper: info;
+  - medium becomes low when one paper cites the other.
+- `cross_image_reuse`: the same file; photos that were resized, cropped or saved again (medium), rotated or mirrored (high); charts and
+  drawings saved in another format, size or with other margins (medium). Previews are in `cross_files/_cross_*.png`.
+- For every pair the report says whether one cites the other and how many sentences are identical.
+- `testdoc/cross`: two invented papers with a rotated photo, a column under another name and a chart that was saved again.
+- Single papers: colour bars beside heat maps are no longer compared as photos (two grey bars could count as a rotated copy);
+  pictures of a Word file now carry their figure title, so `reusedImages.contexts` is filled as it already was for LaTeX and PDF.
+
+Measured: unrelated public papers gave no signal at all: 65 Word files (2,080 pairs, tables only) and 28 arXiv papers (378 pairs,
+194 tables, 904 pictures). Of 300 columns copied
+into another table under a new name, 169 were found; the rest were small integers, had few digits or were evenly spaced. Of 270 drawn
+charts, each saved again in five ways, 82% were found; 6 of 810 pairs with the same axes and other data were taken for the same chart.
+
+Not found: numbers that were rounded or converted to another unit; charts that were recoloured, cropped or redrawn from the same data.
+
 ## 1.11.0 (2026-12-27)
 
 Check a PDF paper directly, with the signals marked in a copy of the PDF.

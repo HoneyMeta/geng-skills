@@ -22,6 +22,7 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
           v1.10 起可以改完再查：--previous 上次的 findings.json [--previous-verdicts 上次的 verdicts.json]，
           .doc / .wps / .rtf / .odt 先用本机的 Word、WPS 或 LibreOffice 转成 .docx 再查；
           v1.11 起可以直接查 .pdf，要装 PyMuPDF，没读成的表格会列出来并渲染成图片）
+  cross   几篇论文放在一起比：同一串数据、同一张图是否在两篇里都出现（v1.12）-> cross.json
   images  从 .docx / .tex / .pdf / 目录抽取所有图片 + 生成清单 manifest.json（可选缩略图拼版）
   grim    GRIM 自洽检验：给定 均值/样本量/小数位（可选题目数），判断报告均值在数学上是否可能
   sprite  SPRITE-lite：给定 均值/标准差/样本量/取值上下界，判断报告标准差在数学上是否可能
@@ -31,6 +32,7 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
   python geng_check.py data   --input paper.docx --out findings.json
   python geng_check.py data   --input paper.tex  --out findings.json
   python geng_check.py data   --input paper.pdf  --out findings.json
+  python geng_check.py cross  paper1.docx paper2.pdf thesis.docx --out cross.json
   python geng_check.py images --input paper.docx --out-dir extracted_images --contact-sheet
   python geng_check.py grim   --mean 3.45 --n 20 --decimals 2
   python geng_check.py sprite --mean 2.0 --sd 3.0 --n 20 --min 1 --max 7
@@ -56,7 +58,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SCHEMA_VERSION = 1
-TOOL_VERSION = "1.11.0"
+TOOL_VERSION = "1.12.0"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
@@ -64,6 +66,8 @@ if _SCRIPT_DIR not in sys.path:
 
 import baseline_check  # noqa: E402
 import consistency_check  # noqa: E402
+import cross_check  # noqa: E402
+import cross_report  # noqa: E402
 import docx_comments  # noqa: E402
 import legacy_doc  # noqa: E402
 import numbering_check  # noqa: E402
@@ -1302,15 +1306,21 @@ R_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PKG_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 
 
+W_P = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"
+W_T = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"
+FIGURE_TITLE_RE = re.compile(r"(?:附?图|(?:Supplementary\s+|Extended\s+Data\s+)?Fig(?:ure)?s?\.?)\s*[A-Za-z]?\d", re.I)
+
+
 def docx_media_references(z):
-    """统计 document.xml 里每个 media 文件被引用（插入）了几次。
+    """统计 document.xml 里每个 media 文件被引用（插入）了几次，并找出各处的图题 -> (次数, {media: [图题]})。
 
     Word 会把内容完全相同的图片只存一份 media 文件、多处共用同一个关系 ID，
-    所以"同一张图在文中用了两次"在 media 目录里看不出来，只能靠引用计数发现。"""
+    所以"同一张图在文中用了两次"在 media 目录里看不出来，只能靠引用计数发现。
+    图题取图片所在段落或后面几段里第一个以"图 N / Figure N"开头的（中间隔着别的正文就不认）。"""
     import xml.etree.ElementTree as ET
     names = set(z.namelist())
     if "word/_rels/document.xml.rels" not in names:
-        return {}
+        return {}, {}
     rels = ET.fromstring(z.read("word/_rels/document.xml.rels"))
     rid_to_media = {}
     for rel in rels.iter(PKG_REL_NS + "Relationship"):
@@ -1325,13 +1335,25 @@ def docx_media_references(z):
             rid = el.get(attr)
             if rid in rid_to_media and (el.tag.endswith("}blip") or el.tag.endswith("}imagedata")):
                 counts[rid_to_media[rid]] += 1
-    return counts
+    titles, waiting = defaultdict(list), []
+    for p in root.iter(W_P):
+        shown = [rid_to_media[el.get(R_NS + a)] for el in p.iter() if el.tag.endswith(("}blip", "}imagedata")) for a in ("embed", "id") if el.get(R_NS + a) in rid_to_media]
+        waiting += [name for name in shown if name not in waiting]
+        text = re.sub(r"\s+", " ", "".join(t.text or "" for t in p.iter(W_T))).strip()
+        if FIGURE_TITLE_RE.match(text):
+            for name in waiting:
+                if text[:160] not in titles[name]:
+                    titles[name].append(text[:160])
+            waiting = []
+        elif len(text) > 60:   # 子图说明（"(a) 对照组"）很短，长段落就是正文了
+            waiting = []
+    return counts, titles
 
 
 def extract_images_docx(path, out_dir):
     items = []
     with zipfile.ZipFile(path) as z:
-        refs = docx_media_references(z)
+        refs, titles = docx_media_references(z)
         media = [n for n in z.namelist() if n.startswith("word/media/")]
         for n in sorted(media):
             data = z.read(n)
@@ -1339,8 +1361,12 @@ def extract_images_docx(path, out_dir):
             out_path = os.path.join(out_dir, base)
             with open(out_path, "wb") as f:
                 f.write(data)
-            items.append({"file": base, "origin": n, "bytes": len(data), "sha1": sha1_of(data),
-                          "references": refs.get(n, 0)})
+            item = {"file": base, "origin": n, "bytes": len(data), "sha1": sha1_of(data), "references": refs.get(n, 0)}
+            if titles.get(n):
+                item["refContext"] = titles[n][0]
+                if titles[n][1:]:
+                    item["otherContexts"] = titles[n][1:]
+            items.append(item)
     return items
 
 
@@ -1579,7 +1605,7 @@ def image_generator_metadata(data):
     return {"software": software or creator, "markers": markers}
 
 
-def run_image_extraction(input_path, out_dir, contact_sheet=False):
+def run_image_extraction(input_path, out_dir, contact_sheet=False, near_duplicates=True):
     os.makedirs(out_dir, exist_ok=True)
     ext = "" if os.path.isdir(input_path) else os.path.splitext(input_path)[1].lower()
     skipped = 0
@@ -1637,7 +1663,7 @@ def run_image_extraction(input_path, out_dir, contact_sheet=False):
             name = it.get("preview") or it.get("file")
             if name and os.path.splitext(name)[1].lower() in (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"):
                 paths.append(os.path.join(out_dir, name))
-        near_dups = image_similarity.find_near_duplicates(paths, out_dir=out_dir)
+        near_dups = image_similarity.find_near_duplicates(paths, out_dir=out_dir) if near_duplicates else []
     except ImportError:
         print("[images] 未安装 Pillow，跳过感知哈希近重复检测。", file=sys.stderr)
 
@@ -1738,6 +1764,8 @@ TYPE_LABELS = {
     "duplicate_data_block": "重复数据块",
     "duplicate_row": "重复数据行",
     "duplicate_column": "完全相同的两列",
+    "cross_table_overlap": "两篇论文的表里有相同的数",
+    "cross_image_reuse": "两篇论文里有相同的图",
     "decimal_place_inconsistency": "小数位不一致",
     "reported_p_inconsistent": "p 值与统计量不符",
     "p_value_bunching": "p 值在 0.05 下方堆积",
@@ -2744,6 +2772,101 @@ def cmd_data(args):
         print(line)
 
 
+PAPER_EXTENSIONS = (".docx", ".doc", ".wps", ".rtf", ".odt", ".pdf", ".tex")
+OWN_OUTPUT_RE = re.compile(r"^~\$|\.converted\.docx$|\.geng-comments\.(?:docx|pdf)$", re.I)
+
+
+def cross_inputs(paths):
+    """命令行里的文件和文件夹 -> 论文路径。装着论文的文件夹展开成里面的文件；LaTeX 工程目录算一篇。"""
+    out = []
+    for path in paths:
+        if not os.path.exists(path):
+            raise SystemExit(f"找不到文件: {path}")
+        if os.path.isdir(path):
+            names = sorted(n for n in os.listdir(path) if not OWN_OUTPUT_RE.search(n) and os.path.isfile(os.path.join(path, n)))
+            files = [n for n in names if os.path.splitext(n)[1].lower() in PAPER_EXTENSIONS]
+            if any(n.lower().endswith(".tex") for n in files) or not files:
+                out.append(path)
+            else:
+                out += [os.path.join(path, n) for n in files]
+        else:
+            out.append(path)
+    seen, unique = {}, []
+    for path in out:
+        key = os.path.realpath(path) if os.path.isdir(path) else file_sha1(path)
+        if key in seen:
+            print(f"[cross] {path} 和 {seen[key]} 是同一个文件，只算一篇。", file=sys.stderr)
+            continue
+        seen[key] = path
+        unique.append(path)
+    if len(unique) < 2:
+        raise SystemExit("cross 要两篇以上的论文：python scripts/geng_check.py cross 论文1.docx 论文2.pdf，或给一个装着论文的文件夹")
+    return unique
+
+
+def load_cross_paper(number, path, folder, with_images):
+    """读一篇论文，整理成 cross_check.compare_papers 要的样子。"""
+    os.makedirs(folder, exist_ok=True)
+    source, converted = readable_input(path, folder)
+    full_text, tables, _label = load_source(source)
+    refinfo = load_reference_info(source)
+    raw = load_raw_source(source, refinfo=refinfo)
+    rich = baseline_check.load_rich_tables(raw, BASELINE_HELPERS)
+    pdf_tables = ((converted or {}).get("pdf") or {}).get("tables") or []
+
+    def table_name(ti):
+        bits = [pdf_tables[ti].get("label"), f"PDF 第 {pdf_tables[ti]['page']} 页"] if ti < len(pdf_tables) else [rich[ti].get("name")] if len(rich) == len(tables) else []
+        bits = [b for b in bits if b]
+        return f"第 {ti + 1} 张表" + (f"（{'，'.join(bits)}）" if bits else "")
+
+    name = os.path.basename(os.path.normpath(path))
+    series = [table_numeric_series(t) for t in tables]
+    body = refinfo["bodyText"] if refinfo["kind"] == "plain" and refinfo.get("entries") else THEBIBLIOGRAPHY_RE.sub(" ", full_text)
+    paper = {"number": number, "name": name, "path": os.path.abspath(path), "tag": f"论文 {number}《{name if len(name) <= 40 else name[:28] + '…' + name[-10:]}》",
+             "tables": series, "table_name": table_name, "series": cross_check.build_series(series, is_trivial_series),
+             "titles": cross_check.title_candidates(full_text, "\n".join(raw.get("contents") or [])),
+             "references": [" ".join(filter(None, (e.get("title"), e.get("text")))) for e in refinfo.get("entries") or []],
+             "sentences": cross_check.sentences(body), "gaps": pdf_gaps(converted), "images": None, "image_dir": folder}
+    if with_images:
+        paper["images"] = run_image_extraction(path if is_pdf(path) else source, folder, near_duplicates=False)["images"]
+    return paper
+
+
+def cmd_cross(args):
+    paths = cross_inputs(args.papers)
+    base = os.path.splitext(os.path.abspath(args.out))[0] + "_files"
+    os.makedirs(base, exist_ok=True)
+    papers = []
+    for number, path in enumerate(paths, 1):
+        stem = re.sub(r'[\\/:*?"<>|\s]+', "_", os.path.splitext(os.path.basename(os.path.normpath(path)))[0])[:40]
+        papers.append(load_cross_paper(number, path, os.path.join(base, f"{number:02d}_{stem}"), not args.no_images))
+    helpers = {"information": lambda values: duplicate_information([v.lstrip("±") for v in values]), "same_entity": same_entity, "ours": OURS_LABEL_RE,
+               "count_header": COUNT_HEADER_RE}
+    findings, pairs, stats = cross_check.compare_papers(papers, helpers, image_out=None if args.no_images else base)
+    result = {
+        "schemaVersion": SCHEMA_VERSION, "toolVersion": TOOL_VERSION, "kind": "cross", "generatedAt": datetime.now().isoformat(timespec="seconds"),
+        "papers": [{"number": p["number"], "name": p["name"], "path": p["path"], "tables": len(p["tables"]),
+                    "images": None if p["images"] is None else sum(1 for i in p["images"] if i.get("file")), "gaps": p["gaps"], "files": p["image_dir"]} for p in papers],
+        "pairs": pairs, "imageDir": base, "stats": stats, "severityCounts": dict(Counter(f["severity"] for f in findings)), "findings": findings}
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    sc = result["severityCounts"]
+    print(f"[cross] 比了 {len(papers)} 篇，检出 {len(findings)} 条信号 -> {args.out}")
+    print(f"        风险：高 {sc.get('high', 0)} / 中 {sc.get('medium', 0)} / 低 {sc.get('low', 0)}，另有 {sc.get('info', 0)} 条列出备查")
+    for p in result["papers"]:
+        print(f"        论文 {p['number']} {p['name']}：{p['tables']} 张表" + ("" if p["images"] is None else f"，{p['images']} 张图"))
+        for line in p["gaps"]:
+            print(f"               PDF：{line}")
+    for p in pairs:
+        a, b = p["papers"]
+        if p["sameManuscript"]:
+            print(f"        论文 {a} 和论文 {b} 有 {p['sharedSentences']} 句正文逐字相同：像是同一篇的两个版本，或小论文收进了学位论文。查改稿请用 data --previous。")
+    if stats.get("imageNote"):
+        print(f"        {stats['imageNote']}。")
+    if any(f["type"] == "cross_image_reuse" for f in findings):
+        print(f"        图片对照在 {base}（_cross_*.png），需看图确认。")
+
+
 def cmd_images(args):
     source, converted = (args.input, None) if is_pdf(args.input) else readable_input(args.input, args.out_dir)
     manifest = run_image_extraction(source, args.out_dir, contact_sheet=args.contact_sheet)
@@ -2840,8 +2963,20 @@ def write_annotated_copy(args, data, verdicts):
     return result
 
 
+def write_cross_report(args, data, verdicts):
+    """多篇互查的报告只出 HTML：两篇的数字要并排看，浏览器里可以打印成 PDF。"""
+    out = os.path.splitext(args.out)[0] + ".html"
+    tools = {"h": _h, "table": _html_table, "style": HTML_STYLE, "sev_tag": SEV_TAG, "sev_colors": SEV_COLORS, "muted": REPORT_MUTED, "verdict_colors": VERDICT_COLORS,
+             "verdict_names": FINDING_VERDICTS, "disclaimer": DISCLAIMER, "now": datetime.now().strftime("%Y-%m-%d %H:%M")}
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(cross_report.render(data, verdicts, tools))
+    print(f"[report] 多篇互查报告 -> {out}" + ("（只有网页版，要 PDF 可以在浏览器里打印）" if args.out.lower().endswith(".pdf") else ""))
+
+
 def cmd_report(args):
     data, verdicts = build_report_model(args.findings, args.verdicts)
+    if data.get("kind") == "cross":
+        return write_cross_report(args, data, verdicts)
     old_sha1 = (data.get("recheck") or {}).get("previousVerdictsSha1")
     if old_sha1 and args.verdicts and os.path.isfile(args.verdicts) and file_sha1(args.verdicts) == old_sha1:
         # 编号是按上次的 findings 写的，直接套用会张冠李戴
@@ -2885,6 +3020,12 @@ def main():
     p.add_argument("--today", help="核查参考文献年份时用的“今天”（YYYY-MM-DD），默认系统日期；测试或复现旧报告时用")
     p.set_defaults(func=cmd_data)
 
+    p = sub.add_parser("cross", help="几篇论文放在一起比：重复的表格数据和图片")
+    p.add_argument("papers", nargs="+", metavar="PAPER", help="两篇以上的论文（格式同 data），或装着论文的文件夹")
+    p.add_argument("--out", default="cross.json")
+    p.add_argument("--no-images", action="store_true", help="只比表格，不比图片")
+    p.set_defaults(func=cmd_cross)
+
     p = sub.add_parser("images", help="抽取图片 + 生成清单")
     p.add_argument("--input", required=True, help=".docx / .doc / .wps / .rtf / .odt / .pdf / .tex / latex 目录（旧格式先转成 .docx；PDF 要装 PyMuPDF）")
     p.add_argument("--out-dir", default="extracted_images")
@@ -2919,7 +3060,7 @@ def main():
     p.set_defaults(func=cmd_sprite)
 
     p = sub.add_parser("report", help="生成 PDF/HTML 报告")
-    p.add_argument("--findings", help="data 子命令产出的 findings.json")
+    p.add_argument("--findings", help="data 子命令产出的 findings.json，或 cross 产出的 cross.json")
     p.add_argument("--verdicts", help="模型判读结果 verdicts.json")
     p.add_argument("--out", default="report.pdf")
     p.add_argument("--template", help="HTML 模板（可选）")
