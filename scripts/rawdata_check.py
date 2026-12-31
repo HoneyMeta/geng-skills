@@ -5,13 +5,15 @@ Raw data hold far more numbers than a paper's tables, so the classic fabrication
 power here, but they also contain things tables do not: ID columns, Likert answers, set-points.
 The checks are therefore narrower than for tables:
 
-- terminal digits per column, only when the column's range spans at least 50 steps of its last
-  digit (ages 18-65 in whole years would fail uniformity for natural reasons);
-- Benford across the sheet (only if the values span two orders of magnitude);
-- identical rows, only for rows with at least 4 values of which at least one is non-integer
-  (two respondents giving the same Likert answers is normal);
+- terminal digits per column, counted once per different value, only when the range spans at least 50 steps
+  of the last digit; calculated values, rounding to 0 and 5, readings in steps of 2 and averages of a few
+  answers are recognised and are no signal;
+- identical rows, only for rows with several different non-integer values (two respondents giving the same
+  Likert answers is normal);
 - identical columns (at least 10 values, not constant);
-- repeated runs of values, only in continuous columns (at least 3 significant digits).
+- repeated runs of values, only in continuous columns, told apart by where they stand: the same rows listed
+  twice, a baseline copied for the second visit, or measurements that stand under other samples.
+Benford's law is not used here: ordinary raw data (ages, scores, lab values) break it all the time.
 ID-like columns (named id / no / 编号 …, or unique increasing integers) are left out.
 """
 
@@ -226,6 +228,204 @@ def is_continuous(values):
 # ---------------------------------------------------------------------------
 
 
+COMPUTED_DECIMALS = 6  # more decimals than any instrument prints: the cell holds a calculated number
+CHI2_CRIT_7 = 24.32    # chi-square, 7 degrees of freedom, P = 0.001
+
+
+def raw_terminal_digits(vals, where, helper):
+    """Last digits of one column, counted once per different value.
+
+    Public data sets showed what real columns look like: people round to 0 and 5, some instruments read in steps of 2,
+    averages of three end in 0, 3 and 7, and a calculated value has no last digit at all. None of that is a signal."""
+    if len(vals) < 30:
+        return None
+    width = max(_decimals(c) for _r, _v, c in vals)
+    sig = sorted(_sig_digits(c) for _r, _v, c in vals)
+    if width > COMPUTED_DECIMALS or sig[len(sig) // 2] > 7:
+        return None
+    distinct = {}
+    for _r, v, c in vals:
+        distinct.setdefault(c, v)
+    nums = list(distinct.values())
+    if len(nums) < 30 or (max(nums) - min(nums)) * 10 ** width < 50:
+        return None
+    f = helper([(v, c) for c, v in distinct.items()], where, min_n=30)
+    if not f:
+        return None
+    f["stat"]["source"], f["stat"]["values"] = "raw data", len(vals)
+    counts = [f["stat"]["distribution"][str(d)] for d in range(10)]
+    total, others = sum(counts), [counts[d] for d in (1, 2, 3, 4, 6, 7, 8, 9)]
+    rest = sum(others)
+    even = sum(counts[d] for d in (2, 4, 6, 8))
+    uniform = not rest or sum((o - rest / 8.0) ** 2 / (rest / 8.0) for o in others) < CHI2_CRIT_7
+    reason = ""
+    if uniform and counts[0] >= 0.1 * total:
+        reason = "末位 0（和 5）偏多，其余各位均匀：读数时取整的习惯，或电子表格里有的数少记了一位，真实数据里很常见。"
+    elif sum(counts[d] for d in (1, 3, 5, 7, 9)) <= 0.1 * total and even and counts[0] <= 0.5 * total:
+        reason = "末位几乎都是偶数：仪器按 2 个单位一格读数时就是这样。"
+    elif sum(sorted(counts)[-5:]) >= 0.95 * total and max(counts) <= 0.5 * total:
+        reason = "末位只落在少数几个数字上：几道题或几次测量取平均、按固定系数换算单位时就是这样。"
+    if reason and f["severity"] != "info":
+        f["severity"], f["explanation"] = "info", reason
+    return f
+
+
+def _chance(run, a, b, same):
+    """How many times such a run would turn up by luck, given how often its values occur elsewhere in the two columns."""
+    (count_a, n_a), (count_b, n_b) = a, b
+    p = 1.0
+    for v in run:
+        p *= max(1, count_a[v] - 1) / n_a if same else max(count_a[v] / n_a, count_b[v] / n_b)
+    return n_a * n_b * (0.5 if same else 1.0) * p
+
+
+def _monotone(values):
+    steps = [b - a for a, b in zip(values, values[1:])]
+    return all(d >= 0 for d in steps) or all(d <= 0 for d in steps)
+
+
+def repeated_runs(columns, min_len=4):
+    """[(column a, start a, column b, start b, length)] of runs that repeat, longest first, each only once.
+
+    Left out: runs with fewer than four different values, rising or falling ones (time axes, doses, sorted lists), and
+    those that would turn up by chance because the column has few different values."""
+    index, freq = defaultdict(list), {}
+    for ci, vals in columns.items():
+        texts = [c for _r, _v, c in vals]
+        freq[ci] = (Counter(texts), len(texts))
+        for i in range(len(texts) - min_len + 1):
+            window = tuple(texts[i:i + min_len])
+            if len(set(window)) >= 3:
+                index[window].append((ci, i))
+    pairs = set()
+    for places in index.values():
+        if 2 <= len(places) <= 40:
+            for x, a in enumerate(places):
+                for b in places[x + 1:]:
+                    pairs.add((a, b) if a <= b else (b, a))
+    out = []
+    for a, b in pairs:
+        if ((a[0], a[1] - 1), (b[0], b[1] - 1)) in pairs:
+            continue
+        ta, tb, k = columns[a[0]], columns[b[0]], min_len
+        while a[1] + k < len(ta) and b[1] + k < len(tb) and ta[a[1] + k][2] == tb[b[1] + k][2] and not (a[0] == b[0] and a[1] + k >= b[1]):
+            k += 1
+        run = ta[a[1]:a[1] + k]
+        if a[0] == b[0] and a[1] + k > b[1] or len({c for _r, _v, c in run}) < 4 or _monotone([v for _r, v, _c in run]):
+            continue
+        if _chance([c for _r, _v, c in run], freq[a[0]], freq[b[0]], a[0] == b[0]) > 0.001:
+            continue
+        out.append((a[0], a[1], b[0], b[1], k))
+    return sorted(out, key=lambda x: (-x[4], x))
+
+
+def _rows_text(vals, start, length):
+    return f"第 {vals[start][0] + 1}–{vals[start + length - 1][0] + 1} 行"
+
+
+def raw_repeated_blocks(columns, where):
+    """Repeated runs of measured values, told apart by where they stand."""
+    findings, runs = [], repeated_runs(columns)
+    within, across = defaultdict(list), defaultdict(list)
+    for run in runs:
+        ca, ia, cb, ib, _k = run
+        ra, rb = columns[ca][ia][0], columns[cb][ib][0]
+        if ca == cb:
+            within[(ra, rb - ra)].append(run)
+        else:
+            across[(ca, cb, ra == rb)].append(run)
+
+    # the same rows again in one or several columns
+    done = []
+    for (ra, offset), items in sorted(within.items(), key=lambda x: (-sum(r[4] for r in x[1]), x[0])):
+        length = max(r[4] for r in items)
+        if any(abs(offset - o) <= 1 and a - 1 <= ra <= a + n for a, o, n in done):
+            continue
+        done.append((ra, offset, length))
+        ca, ia, _cb, ib, k = max(items, key=lambda r: r[4])
+        vals = columns[ca]
+        # columns that repeat here against columns that have values here at all
+        present = [c for c, v in columns.items() if sum(1 for r, _v, _c in v if ra <= r < ra + length) >= min(4, length)]
+        same = {r[0] for r in items} | {r[0] for (a, o), more in within.items() if o == offset and abs(a - ra) <= 2 for r in more}
+        whole = len(present) >= 2 and len(same) >= 0.8 * len(present)
+        second_visit = length >= 0.8 * offset
+        severity = "info" if second_visit else "medium" if whole else "high"
+        text = ("两段首尾相接、整段相同：长格式数据里同一批人第二次随访、基线值照抄一遍时就是这样，通常正常。" if second_visit else
+                "这两段记录在几乎所有数值列里都相同，像是同一批记录列了两次（分亚组重列，或重复录入）。请核对有没有重复计入。" if whole else
+                "同一段连续测量值在这一列里出现了两次，而别的列并不相同。不同样本的测量值整段一样，很难用巧合解释，请核对是不是复制粘贴。")
+        findings.append((severity, {
+            "type": "duplicate_data_block", "severity": severity, "location": where(ca),
+            "stat": {"block": [c for _r, _v, c in vals[ia:ia + k]][:12], "length": k, "occurrences": 2,
+                     "where": [_rows_text(vals, ia, k), _rows_text(vals, ib, k)], "columnsSame": len(same), "columnsPresent": len(present), "source": "raw data"},
+            "explanation": text}))
+
+    for (ca, cb, aligned), items in across.items():
+        a, b, _c, _d, _e = items[0]
+        ca, ia, cb, ib, k = items[0]
+        va, vb = {r: c for r, _v, c in columns[ca]}, {r: c for r, _v, c in columns[cb]}
+        common = [r for r in va if r in vb]
+        equal = sum(1 for r in common if va[r] == vb[r])
+        if aligned:
+            derived = equal >= 0.5 * max(1, len(common))
+            severity = "info" if derived else "medium"
+            text = (f"两列有 {equal}/{len(common)} 行相同，多半是由同一列换算、校正或填补来的，通常正常。" if derived else
+                    f"两列在连续 {k} 行里逐位相同（一共 {equal}/{len(common)} 行相同）。如果是干预前后或两个不同的指标，请核对是不是漏改了，或把一列抄到了另一列。")
+        else:
+            severity = "high"
+            text = "同一段连续测量值出现在两列的不同行里。不同样本、不同指标的测量值整段一样，很难用巧合解释，请核对是不是复制粘贴。"
+        findings.append((severity, {
+            "type": "duplicate_data_block", "severity": severity, "location": f"{where(ca)}; {where(cb)}",
+            "stat": {"block": [c for _r, _v, c in columns[ca][ia:ia + k]][:12], "length": k, "occurrences": len(items) + 1,
+                     "where": [_rows_text(columns[ca], ia, k), _rows_text(columns[cb], ib, k)], "rowsEqual": equal, "rowsCompared": len(common), "source": "raw data"},
+            "explanation": text}))
+    return _capped([f for _s, f in sorted(findings, key=lambda x: (("high", "medium", "low", "info").index(x[0]), -x[1]["stat"]["length"]))],
+                   "这张工作表里这样的重复段一共 {n} 处，只列出最长的 {k} 处。重复到处都是，更像是数据本来的排法（亚组重列、长格式、坐标或分组参数），请先看清表的结构。")
+
+
+def _capped(findings, text, keep=5):
+    """A sheet full of repeats has a structure, not fifty problems: a few examples, and none of them "high"."""
+    serious = [f for f in findings if f["severity"] in ("high", "medium")]
+    if len(serious) <= keep:
+        return serious + [f for f in findings if f["severity"] not in ("high", "medium")][:keep]
+    for f in serious[:keep]:
+        f["severity"] = "medium"
+        f["stat"]["inSheet"] = len(serious)
+    serious[0]["explanation"] += text.format(n=len(serious), k=keep)
+    return serious[:keep]
+
+
+def raw_duplicate_rows(rows, data_cols, skip, label, sheet_name):
+    """Two lines with the same measurements: a copied subject, or one line entered twice."""
+    row_values = defaultdict(list)
+    for ci, vals in data_cols.items():
+        if ci in skip:
+            continue
+        for r, v, c in vals:
+            row_values[r].append((ci, v, c))
+    rowmap = defaultdict(list)
+    for r, cells in row_values.items():
+        measured = {c for _ci, v, c in cells if v != int(v) and _sig_digits(c) >= 3}
+        if len(cells) >= 4 and (len(measured) >= 3 or len(measured) == 2 and len(cells) >= 6):
+            rowmap[tuple((ci, c) for ci, _v, c in sorted(cells))].append(r)
+    used = set(data_cols)
+    findings = []
+    for key, hit in rowmap.items():
+        if len(hit) < 2:
+            continue
+        labels = {tuple((c or "").strip() for ci, c in enumerate(rows[r]) if ci not in used) for r in hit}
+        twice = len(labels) == 1 and any(x for x in next(iter(labels)))
+        findings.append({
+            "type": "duplicate_row", "severity": "medium" if twice else "high",
+            "location": f"{label}#{sheet_name} 第 " + "、".join(str(r + 1) for r in hit[:8]) + " 行",
+            "stat": {"row": [c for _ci, c in key][:20], "occurrences": len(hit), "source": "raw data"},
+            "explanation": f"原始数据中有 {len(hit)} 行的 {len(key)} 个数值（含小数）逐位相同。"
+                           + ("编号和文字也相同，像是同一条记录录入了两次，请核对有没有重复计入。" if twice else
+                              "不同样本/被试的连续测量值完全一致几乎不可能是巧合，常见于复制粘贴行；请核对是否为重复录入。"),
+        })
+    findings.sort(key=lambda f: (f["severity"] != "high", -len(f["stat"]["row"])))
+    return _capped(findings, "这张工作表里一共有 {n} 组相同的行，只列出 {k} 组。这么多组相同，更像是数据本来的排法（分组参数、重复列出的记录），请先看清表的结构。")
+
+
 def run_raw_data_checks(path, helpers):
     """``helpers`` carries the table checks of geng_check (terminal digits, Benford, duplicate blocks)."""
     label = os.path.basename(path)
@@ -240,21 +440,9 @@ def run_raw_data_checks(path, helpers):
 
         # terminal digits per column, only when the range covers >= 50 steps of the last digit
         for ci, vals in sorted(data_cols.items()):
-            if len(vals) < 30:
-                continue
-            width = max(_decimals(c) for _r, _v, c in vals)
-            nums = [v for _r, v, _c in vals]
-            if (max(nums) - min(nums)) * 10 ** width < 50:
-                continue
-            f = helpers["terminal"]([(v, c) for _r, v, c in vals], where(ci), min_n=30)
+            f = raw_terminal_digits(vals, where(ci), helpers["terminal"])
             if f:
-                f["stat"]["source"] = "raw data"
                 findings.append(f)
-
-        all_numbers = [(v, c) for vals in data_cols.values() for _r, v, c in vals]
-        f = helpers["benford"](all_numbers, f"{label}#{sheet_name}")
-        if f:
-            findings.append(f)
 
         # identical columns
         duplicate_of = {}
@@ -276,34 +464,8 @@ def run_raw_data_checks(path, helpers):
                                "也可能是把一列复制成了另一个变量；请核对这两列是否应当是不同的测量。",
             })
 
-        # identical rows (continuous values only)
-        row_values = defaultdict(list)
-        for ci, vals in data_cols.items():
-            if ci in duplicate_of:
-                continue
-            for r, v, c in vals:
-                row_values[r].append((ci, v, c))
-        rowmap = defaultdict(list)
-        for r, cells in row_values.items():
-            if len(cells) < 4 or all(v == int(v) for _ci, v, _c in cells):
-                continue
-            rowmap[tuple((ci, c) for ci, _v, c in sorted(cells))].append(r)
-        for key, rows_hit in rowmap.items():
-            if len(rows_hit) < 2:
-                continue
-            findings.append({
-                "type": "duplicate_row",
-                "severity": "high",
-                "location": f"{label}#{sheet_name} 第 " + "、".join(str(r + 1) for r in rows_hit[:8]) + " 行",
-                "stat": {"row": [c for _ci, c in key], "occurrences": len(rows_hit), "source": "raw data"},
-                "explanation": f"原始数据中有 {len(rows_hit)} 行的 {len(key)} 个数值（含小数）逐位相同。"
-                               "不同样本/被试的连续测量值完全一致几乎不可能是巧合，常见于复制粘贴行；请核对是否为重复录入。",
-            })
+        findings += raw_duplicate_rows(rows, data_cols, duplicate_of, label, sheet_name)
 
         # repeated runs inside continuous columns
-        series = [(where(ci), [(v, c) for _r, v, c in vals]) for ci, vals in sorted(data_cols.items())
-                  if ci not in duplicate_of and is_continuous(vals)]
-        for f in helpers["blocks"](series, min_block=4):
-            f["stat"]["source"] = "raw data"
-            findings.append(f)
+        findings += raw_repeated_blocks({ci: vals for ci, vals in sorted(data_cols.items()) if ci not in duplicate_of and is_continuous(vals)}, where)
     return findings, {"file": label, "sheets": sheets_info}

@@ -70,6 +70,8 @@ def _not_run(finding, data, source):
         return "本次没有联网核对参考文献（--verify-refs）"
     if finding.get("type") in FETCH_BASELINES_TYPES and not stats.get("baselinesFetchedOnline"):
         return "本次没有联网取回对比方法原文（--fetch-baselines）"
+    if str(finding.get("type") or "").startswith("raw_") and not stats.get("rawDataFiles"):
+        return "本次没有给原始数据，没有和它核对（--data-file）"
     head = str(finding.get("location") or "").split("#", 1)[0]
     if head != source and re.search(r"\.(?:csv|tsv|xlsx)$", head, re.I):
         if head not in {info.get("file") for info in stats.get("rawDataFiles") or []}:

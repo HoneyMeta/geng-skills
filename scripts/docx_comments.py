@@ -172,6 +172,8 @@ class _Annotator:
         first = (stat.get("cells") or [None])[0]
         first = first if isinstance(first, dict) else {}
         token = _norm(first.get("cell") or first.get("reported") or (stat.get("reported") if isinstance(stat.get("reported"), str) else ""))
+        if finding.get("type") == "raw_p_mismatch":  # written "P 0.021", the cell only says 0.021
+            token = re.sub(r"^[Pp](?=[\d.<>＜＞≤≥])", "", token)
         tail = str(finding.get("location") or "").split("#", 1)[-1]
         positions = []
         row_m, col_m = re.search(r"行\s*(\d+)", tail), re.search(r"列\s*(\d+)", tail)

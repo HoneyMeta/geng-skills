@@ -371,7 +371,3 @@ def test_titles_of_pictures_in_a_word_file(tmp_path):
     items = {i["width"]: i for i in g.run_image_extraction(str(tmp_path / "x.docx"), str(tmp_path / "out"), near_duplicates=False)["images"]}
     assert items[60]["refContext"] == "图 1 两组比较" == items[61]["refContext"] and items[60]["otherContexts"] == ["Figure 2. Reused"]
     assert not any("refContext" in items[w] for w in (62, 63))
-
-
-def test_version():
-    assert g.TOOL_VERSION == "1.12.0"

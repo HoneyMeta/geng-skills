@@ -22,10 +22,12 @@ reference and baseline checks, image near-duplicates, and a PDF report.<br/>
 </div>
 
 > [!TIP]
-> **New in v1.12: check several papers together.** Give it a few of your own papers, or a thesis and its papers, and it finds
-> the same run of numbers and the same picture in two of them: numbers that stand under another name, a photo that was
-> rotated, a chart that was saved again. Both sides are shown next to each other. Only the papers you give are compared,
-> and the comparison runs on your computer. [See it →](#several-papers-together)
+> **New in v1.13: the tables computed again from the raw data.** Give it the raw data (Excel or CSV) together with the paper, and
+> every mean, standard deviation, median, count and P value in the tables is computed again. What differs is marked, with the reason
+> where it shows: a standard error printed as a standard deviation, two extreme values left out, a number copied from the
+> row above. The data are read on your computer only. [See it →](#the-tables-computed-again-from-the-raw-data)
+>
+> v1.12: several of your own papers checked together for the same run of numbers and the same picture. [See it →](#several-papers-together)
 >
 > v1.11: PDF papers can be checked directly, with page numbers and an annotated copy with highlights; tables that do not
 > line up are never guessed, they are listed and saved as pictures for the AI.
@@ -76,6 +78,17 @@ A PDF paper gets a copy with highlights; click one to read the note (red high, o
 > [testdoc/clinical_paper.pdf](testdoc/clinical_paper.pdf) is the same manuscript exported by Word; it gives exactly the
 > same signals as the Word file.
 
+### The tables computed again from the raw data
+
+With the raw data there is no need to guess:
+
+![paper and raw data compared](docs/assets/raw-data-check.png)
+
+> From an invented paper with invented data in [testdoc/rawdata](testdoc/rawdata). Below each number is what the raw data give: green is the same,
+> red is different. In red here: two extreme values left out (5.14 for 5.94), one person counted in the wrong row, a number copied from the row above,
+> standard errors printed as standard deviations, and a P value of 0.021 that should be 0.333. Which row belongs to which column is worked
+> out by the script; a row it cannot place is listed, not guessed.
+
 ### Several papers together
 
 Each paper looks fine on its own; the repetition only shows side by side:
@@ -94,7 +107,7 @@ Install by telling your AI assistant:
 
 Then: **"Use geng-skills to check my paper for data and image integrity problems"** (add "and verify the
 references online" to let the AI look up the references itself and, with `--verify-refs`, query Crossref, "and check the compared methods against their original papers
-online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to check the data file too).
+online" to allow `--fetch-baselines`, or "the raw data is in data/raw.xlsx" to have the tables computed again and the data file checked).
 After revising: **"Use geng-skills to check the revised paper v2.docx again and compare it with the last result"**. A signal that
 is gone only means the script no longer finds it; make sure the number was corrected against the raw data. By hand:
 `geng_check.py data --input v2.docx --out findings2.json --previous findings.json --previous-verdicts verdicts.json`.
@@ -177,10 +190,15 @@ rebuilt from positions and less can be checked.
   flagged if it is impossible under every reading (item mean or total, sample or population SD). A number in a
   sentence that cites a table, found in no table while a table holds the same digits with two neighbours swapped
   (95.3 vs 93.5), is flagged as a likely typo. `geng_check.py grimmer` runs GRIMMER by hand.
-- **Raw data files** (new in v1.3): pass the `.xlsx` / `.csv` behind the paper with `--data-file`. Columns get
-  terminal-digit tests (only when their range is wide enough), the sheet gets Benford, and identical rows with
-  decimals, identical columns and repeated runs in continuous columns are reported. ID columns are skipped, and
-  rows of Likert answers that happen to match are not flagged.
+- **The tables computed again from the raw data** (new in v1.13): pass the `.xlsx` / `.csv` behind the paper with `--data-file`. Mean ± SD,
+  median (quartiles), n (%), the n in the header and the P values of group comparisons are computed again. Which row belongs to which column
+  is worked out from the numbers, so the names need not agree with the paper. Reasons it recognises: a standard error printed as a standard deviation, extreme
+  values left out, the result of another group or row, a total that is not weighted by group size, one wrong digit. P values are tried with
+  the t, Welch, rank-sum, paired, ANOVA and Kruskal-Wallis tests. Rows it could not place are `null` in
+  `findings.rawmap.json`; the AI fills in what it is sure of and passes the file back with `--data-map`.
+- **The raw data files themselves** (new in v1.3, rules rewritten in v1.13): terminal digits per column, identical rows with decimals, identical
+  columns and repeated runs. ID columns, Likert answers, rounding, readings in steps of two and a baseline copied for the
+  second visit are not flagged. On 167 public data files, the number with a high-risk signal fell from 82 to 13.
 - **Comparison methods / baselines** (new in v1.4): comparison tables are re-read with their markup. Bold values
   that are not the best of their column, F1 outside [min(P, R), max(P, R)] or far from 2PR/(P+R), bounded metrics
   above 100 %, the same cited baseline with different values in two tables, and improvement claims ("improves …
@@ -213,7 +231,7 @@ Images and numbers are compared within one paper or between the papers you give,
 a database such as ImageTwin or Proofig);
 p-value recomputation needs the full statistic and degrees of freedom in the text, a t or χ² without df (bounds
 only, so small errors pass), a two-group table with known group sizes, or a regression or ANOVA table (multi-group
-mean tables and paired t-test summaries are not covered); digit tests read tables and raw data only; offline reference checks cannot catch a
+mean tables and paired t-test summaries are not covered); digit tests read tables and raw data only, Benford's law tables only; offline reference checks cannot catch a
 well-formatted reference to a work that does not exist, which is what the AI's online check is for; Crossref verification only
 covers works registered with Crossref, so "not found" means "check by hand", not "does not exist". Baseline
 verification only covers baselines that cite a reference; paywalled papers, scanned PDFs and numbers shown only
@@ -221,6 +239,13 @@ in figures cannot be checked by the script, and text extracted from PDFs loses t
 from source" signal always needs a look at the original. The comparison with the last check compares script signals
 only and does not judge whether a correction is right. Old formats need Word, WPS or LibreOffice on the computer; the
 WPS conversion has not been tried on a computer with WPS yet.
+
+Raw data: only means with SD or SE, medians, counts and P values of group comparisons are computed again, not regression coefficients, adjusted
+means, mixed models or numbers in figures, and sheets are not joined. Tried on 122 public papers with data files: 63 had at least one number that
+came out, 33 had ten or more; for the rest the data were incomplete or the printed numbers were converted or pooled. Of 251 agreeing numbers with one digit changed at random, 156 were marked;
+nearly all others were listed as not found. When numbers
+differ, first make sure that the file is the one used for the final analysis. The checks of the file itself look for copying; carefully invented data in which every
+value is different are not found.
 
 Several papers: numbers must be identical digit for digit (rounded or converted values are missed); runs shorter than four values
 (three for a whole row or column), numbers with few digits and evenly spaced ones are not reported. Charts are recognised only

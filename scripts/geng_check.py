@@ -21,7 +21,9 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
           表格算术（例数与百分比、合计、平均、分组人数）、两组汇总表的 t/χ² 重算、图表编号与交叉引用；
           v1.10 起可以改完再查：--previous 上次的 findings.json [--previous-verdicts 上次的 verdicts.json]，
           .doc / .wps / .rtf / .odt 先用本机的 Word、WPS 或 LibreOffice 转成 .docx 再查；
-          v1.11 起可以直接查 .pdf，要装 PyMuPDF，没读成的表格会列出来并渲染成图片）
+          v1.11 起可以直接查 .pdf，要装 PyMuPDF，没读成的表格会列出来并渲染成图片；
+          v1.13 起给了 --data-file 就用原始数据重算论文表格里的均值、标准差、中位数、例数和 P 值，
+          没对上的行列写进 .rawmap.json，补好后用 --data-map 传回来）
   cross   几篇论文放在一起比：同一串数据、同一张图是否在两篇里都出现（v1.12）-> cross.json
   images  从 .docx / .tex / .pdf / 目录抽取所有图片 + 生成清单 manifest.json（可选缩略图拼版）
   grim    GRIM 自洽检验：给定 均值/样本量/小数位（可选题目数），判断报告均值在数学上是否可能
@@ -32,6 +34,7 @@ geng_check.py — geng-skills 论文诚信自检工具（数据取证 + 图像�
   python geng_check.py data   --input paper.docx --out findings.json
   python geng_check.py data   --input paper.tex  --out findings.json
   python geng_check.py data   --input paper.pdf  --out findings.json
+  python geng_check.py data   --input paper.docx --out findings.json --data-file raw.xlsx
   python geng_check.py cross  paper1.docx paper2.pdf thesis.docx --out cross.json
   python geng_check.py images --input paper.docx --out-dir extracted_images --contact-sheet
   python geng_check.py grim   --mean 3.45 --n 20 --decimals 2
@@ -58,7 +61,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SCHEMA_VERSION = 1
-TOOL_VERSION = "1.12.0"
+TOOL_VERSION = "1.13.0"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
@@ -74,6 +77,7 @@ import numbering_check  # noqa: E402
 import pdf_comments  # noqa: E402
 import pdf_images  # noqa: E402
 import pdf_source  # noqa: E402
+import raw_match  # noqa: E402
 import rawdata_check  # noqa: E402
 import recheck  # noqa: E402
 import reference_audit  # noqa: E402
@@ -1212,7 +1216,7 @@ def load_raw_source(input_path, number_text="", refinfo=None):
 
 def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=None,
             fetch_baselines=False, baseline_fetch=None, baseline_out_dir=None, max_baseline_papers=30,
-            paper_year=None, baseline_pause=1.0, today=None):
+            paper_year=None, baseline_pause=1.0, today=None, data_map=None):
     """data 子命令的完整流程：数值取证 + 正文统计量 + 一致性 + 参考文献 + 对比方法核查
     （+ 可选原始数据文件；+ 可选联网取回被引对比方法原文）。"""
     full_text, tables, label = load_source(input_path)
@@ -1252,6 +1256,9 @@ def analyze(input_path, verify_refs=False, mailto=None, fetch=None, data_files=N
         raw_findings, info = rawdata_check.run_raw_data_checks(path, RAW_DATA_HELPERS)
         extra += raw_findings
         raw_info.append(info)
+    if data_files:  # v1.13：表格里的数能不能从原始数据算出来
+        match_findings, result["rawMatch"] = raw_match.check_raw_match(rich_tables, data_files, label, chi_square_pvalue, data_map)
+        extra += match_findings
     # 对比方法核查（离线信号 + 档案；可选联网核对被引原文）
     b_findings, dossier = baseline_check.analyze_baselines(raw, full_text, number_text, refinfo, label, BASELINE_HELPERS,
                                                            paper_year=paper_year)
@@ -1764,6 +1771,11 @@ TYPE_LABELS = {
     "duplicate_data_block": "重复数据块",
     "duplicate_row": "重复数据行",
     "duplicate_column": "完全相同的两列",
+    "raw_value_mismatch": "表里的数和原始数据算出来的不同",
+    "raw_count_mismatch": "例数和原始数据数出来的不同",
+    "raw_n_mismatch": "样本数和原始数据不同",
+    "raw_p_mismatch": "P 值用原始数据算不出来",
+    "raw_table_mismatch": "整张表和原始数据对不上",
     "cross_table_overlap": "两篇论文的表里有相同的数",
     "cross_image_reuse": "两篇论文里有相同的图",
     "decimal_place_inconsistency": "小数位不一致",
@@ -1954,8 +1966,9 @@ DISCLAIMER = "本报告为投稿前科研诚信【自检】参考，不构成造
 
 # 七组：报告里的概览按这个顺序，每个 finding type 必须属于其中一组（测试里有检查）
 CHECK_GROUPS = [
-    ("data", "数据完整性", "末位数字、首位数字、等差数列、重复数据、小数位、GRIM / GRIMMER",
-     {"terminal_digit_uniformity", "benford_first_digit", "arithmetic_progression", "duplicate_data_block", "duplicate_row",
+    ("data", "数据完整性", "末位数字、首位数字、等差数列、重复数据、小数位、GRIM / GRIMMER；给了原始数据时重算表格",
+     {"raw_value_mismatch", "raw_count_mismatch", "raw_n_mismatch", "raw_p_mismatch", "raw_table_mismatch",
+      "terminal_digit_uniformity", "benford_first_digit", "arithmetic_progression", "duplicate_data_block", "duplicate_row",
       "duplicate_column", "decimal_place_inconsistency", "grim_inconsistent", "grimmer_inconsistent"}),
     ("stats", "统计量与表格算术", "p 值、t / χ²、置信区间、星号、相关矩阵、效应量、例数与百分比、合计与均值、回归和方差分析表",
      {"reported_p_inconsistent", "p_value_bunching", "ci_bounds_invalid", "ci_p_inconsistent", "ci_asymmetric",
@@ -1995,7 +2008,8 @@ STAT_LABELS = {
     "crossrefTitle": "Crossref 标题", "notice": "撤稿声明", "phrase": "短语", "suggestion": "常见说法",
     "B": "B", "SE": "SE", "variable": "变量", "url": "链接", "pages": "页码", "entry": "条目", "venue": "期刊",
     "venueBrand": "出版社", "expectedPrefixes": "应有 DOI 前缀", "arxivId": "arXiv 编号", "arxivYear": "arXiv 提交年份",
-    "entryYear": "条目年份", "citation": "引用", "number": "编号", "today": "今天", "similarity": "相似度",
+    "reportedN": "表里的 n", "source": "原始数据位置", "dropped": "去掉的值", "sameAs": "和谁相同", "basis": "对应依据", "allTests": "各种检验", "comparedCells": "对应上的个数",
+    "compared": "核对的个数", "flips": "结论相反", "entryYear": "条目年份", "citation": "引用", "number": "编号", "today": "今天", "similarity": "相似度",
 }
 STAT_ITEM_KEYS = ("label", "cell", "reported", "recomputed", "total", "each", "sum", "column", "number", "citation", "sentence", "problem", "row")
 
@@ -2018,6 +2032,12 @@ def stat_pairs(stat, limit=4):
     """finding.stat -> 2–4 个 (中文名, 值)；列表型字段写处数并举第一处。"""
     if not isinstance(stat, dict):
         return []
+    if stat.get("problem") in raw_match.PROBLEM_NAMES and stat.get("cells"):  # several cells with one cause: show two of them
+        return ([("论文 / 重算", _fmt_stat_value(c, 64)) for c in stat["cells"][:2]] + [("处数", str(stat.get("count", len(stat["cells"]))))]
+                + ([("原始数据位置", _fmt_stat_value(stat["source"]))] if stat.get("source") else []))[:limit]
+    if stat.get("problem") in raw_match.PROBLEM_NAMES:  # an internal code: say it in words, and the numbers first
+        stat = {**{k: stat[k] for k in ("reported", "recomputed", "n", "reportedN", "source") if k in stat}, **stat,
+                "problem": raw_match.PROBLEM_NAMES[stat["problem"]]}
     pairs, raw = [], []
     for key, value in stat.items():
         label = STAT_LABELS.get(key)
@@ -2145,6 +2165,9 @@ def report_view(data, verdicts):
         "converter": "" if (data.get("convertedFrom") or {}).get("pdf") else (data.get("convertedFrom") or {}).get("converter") or "",
         "gaps": pdf_gaps(data.get("convertedFrom")),
         "recheck": recheck_view(data),
+        "rawMatch": raw_match.report_tables(data.get("rawMatch")),
+        "rawMatchSummary": raw_match.summary_text(data.get("rawMatch")) if data.get("rawMatch") else "",
+        "rawMatchFiles": "、".join((data.get("rawMatch") or {}).get("files") or []),
         "carried": sum(1 for r in rows if r["carried"]),
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "counts": {s: int(sev_counts.get(s, 0) or 0) for s in ("high", "medium", "low")},
@@ -2253,6 +2276,12 @@ table.signals tr.low td.what{border-left-color:var(--low)}table.signals tr.info 
 .change{display:inline-block;font-size:11.5px;line-height:1.5;padding:0 7px;margin-left:5px;border:1px solid var(--line);border-radius:3px;color:var(--muted);white-space:nowrap}
 .change.on{color:var(--accent);border-color:var(--accent)}
 .recheck-line{font-weight:600;margin:0 0 6px}
+h3{font-size:13.5px;font-weight:600;margin:18px 0 6px}
+table.raw td{padding:6px 10px;font-variant-numeric:tabular-nums}
+table.raw td.differ{background:var(--high-t)}
+table.raw .calc{font-size:12px;color:var(--muted)}
+table.raw .calc.differ{color:var(--high);font-weight:600}
+table.raw .calc.match b{color:var(--low);font-weight:600}
 .comment{font-size:13px;color:#374151;margin-top:3px}
 .minor{color:var(--muted);font-size:12px}
 .lead{margin:0 0 10px;color:#374151}
@@ -2295,6 +2324,32 @@ def _sev_cell(item):
     return f"<span class=\"tag {sev}\">{SEV_TAG[sev]}</span>" if sev else ""
 
 
+def _html_raw_table(t):
+    """One table of the paper: what is printed, and below it what the raw data give."""
+    def cell(c):
+        if not c:
+            return "<td></td>"
+        status = c.get("status", "missing")
+        if status == "missing":
+            return f"<td>{_h(c['paper'])}<div class=\"calc\">没找到对应的列</div></td>"
+        note = f"（{c['note']}）" if c.get("note") and status != "match" else ""
+        title = f"{c.get('source', '')}，n = {c.get('n', '')}，{c.get('basis', '')}" + (f"，{c['note']}" if c.get("note") else "")
+        text = "<b>✓</b> 算出来相同" if status == "match" else f"{raw_match.STATUS_MARK[status]} 算出来 {_h(c['raw'])}{_h(note)}"
+        return f"<td class=\"{status}\" title=\"{_h(title)}\">{_h(c['paper'])}<div class=\"calc {status}\">{text}</div></td>"
+
+    def p_cell(p):
+        if not p:
+            return "<td></td>"
+        text = f"<b>✓</b> {_h(p['test'])}" if p["status"] == "match" else f"✗ 算出来 {_h(p['raw'])}（{_h(p['test'])}）"
+        return f"<td class=\"{p['status']}\">{_h(p['paper'])}<div class=\"calc {p['status']}\">{text}</div></td>"
+
+    share = f"{round(74 / max(1, len(t['heads']) + t['hasP']))}%"
+    head = [("", "26%")] + [(h, share) for h in t["heads"]] + ([("P", share)] if t["hasP"] else [])
+    rows = [f"<tr><td>{_h(r['label'])}</td>{''.join(cell(c) for c in r['cells'])}{p_cell(r['p']) if t['hasP'] else ''}</tr>" for r in t["rows"]]
+    more = "；".join(x for x in (f"还有 {t['more']} 行没有列出" if t["more"] else "", f"另有 {t['hidden']} 行在原始数据里没找到对应的列" if t["hidden"] else "") if x)
+    return f"<h3>{_h(t['title'])}</h3>" + _html_table(head, rows, "raw") + (f"<p class=\"minor\">{more}</p>" if more else "")
+
+
 def generate_html_report(data, verdicts, out_html, template_path=None):
     view = report_view(data, verdicts)
     c = view["counts"]
@@ -2328,6 +2383,11 @@ def generate_html_report(data, verdicts, out_html, template_path=None):
     sections.append("<section class=\"block\"><h2>数据异常 + 模型判读<small>先按风险、再按判读排序</small></h2>"
                     + (_html_table(signal_head, [_html_signal_row(r) for r in view["signals"]], "signals") if view["signals"]
                        else "<p class=\"lead\">未检出需要复核的信号。</p>") + "</section>")
+    if view["rawMatchSummary"]:
+        sections.append(f"<section class=\"block\"><h2>和原始数据核对<small>{_h(view['rawMatchFiles'])}</small></h2>"
+                        f"<p class=\"recheck-line\">{_h(view['rawMatchSummary'])}</p>"
+                        "<p class=\"minor\">哪一行对应原始数据的哪一列是脚本推断的，鼠标停在数字上可以看到出处。没找到对应的列不等于有问题。</p>"
+                        + "".join(_html_raw_table(t) for t in view["rawMatch"]) + "</section>")
     if view["explained"]:
         rows = [f"<tr><td class=\"fid\">{_h(r['id'])}</td><td>{_h(r['typeLabel'])}<div class=\"minor\">{_h(r['location'])}</div></td>"
                 f"<td>{_h(r['comment'])}{'<div class=minor>沿用上次判读</div>' if r['carried'] else ''}</td></tr>" for r in view["explained"]]
@@ -2471,6 +2531,36 @@ def generate_pdf_report(data, verdicts, out_pdf):
             edges.append(SEV_COLORS[r["severity"]][0])
         return out, edges
 
+    def raw_table(t):
+        good, bad = SEV_COLORS["low"][0], SEV_COLORS["high"][0]
+
+        def under(status, text):
+            return Paragraph(f'<font color="{bad if status == "differ" else REPORT_MUTED}">{esc(text)}</font>', small)
+
+        def cell_of(c):
+            if not c:
+                return p("")
+            if c.get("status", "missing") == "missing":
+                return [p(c["paper"]), under("missing", "没找到对应的列")]
+            if c["status"] == "match":
+                return [p(c["paper"]), Paragraph(f'<font color="{good}">算出来相同</font>', small)]
+            note = f"（{c['note']}）" if c.get("note") else ""
+            return [p(c["paper"]), under(c["status"], f"算出来 {c['raw']}{note}")]
+
+        def p_of(item):
+            if not item:
+                return p("")
+            if item["status"] == "match":
+                return [p(item["paper"]), Paragraph(f'<font color="{good}">{esc(item["test"])}</font>', small)]
+            return [p(item["paper"]), under("differ", f"算出来 {item['raw']}（{item['test']}）")]
+
+        columns = len(t["heads"]) + (1 if t["hasP"] else 0)
+        rows = [[p(r["label"])] + [cell_of(c) for c in r["cells"]] + ([p_of(r["p"])] if t["hasP"] else []) for r in t["rows"]]
+        edges = [bad if any(c and c["status"] == "differ" for c in r["cells"]) or (r["p"] or {}).get("status") == "differ" else "" for r in t["rows"]]
+        more = "；".join(x for x in (f"还有 {t['more']} 行没有列出" if t["more"] else "", f"另有 {t['hidden']} 行在原始数据里没找到对应的列" if t["hidden"] else "") if x)
+        return [CondPageBreak(30 * mm), Spacer(1, 3 * mm), p(t["title"]), Spacer(1, 1.2 * mm),
+                grid([""] + t["heads"] + (["P"] if t["hasP"] else []), rows, [0.26] + [0.74 / columns] * columns, edges)] + ([p(more, small)] if more else [])
+
     def make_story():
         story = [p("geng-skills · 论文诚信自检报告", eyebrow), Spacer(1, 1.5 * mm), p(view["document"], title),
                  HRFlowable(width="100%", thickness=1.3, color=accent, spaceBefore=3, spaceAfter=4),
@@ -2523,6 +2613,12 @@ def generate_pdf_report(data, verdicts, out_pdf):
             story.append(grid(["信号", "说明与数字", "模型判读"], rows, [0.3, 0.44, 0.26], edges))
         else:
             story.append(p("未检出需要复核的信号。", lead))
+        if view["rawMatchSummary"]:
+            story += h2("和原始数据核对", view["rawMatchFiles"])
+            story.append(p(view["rawMatchSummary"], ParagraphStyle("grm", parent=cell, fontSize=9.2, leading=13)))
+            story.append(p("哪一行对应原始数据的哪一列是脚本推断的，出处见 findings.json 的 rawMatch。没找到对应的列不等于有问题。", small))
+            for t in view["rawMatch"]:
+                story += raw_table(t)
         if view["explained"]:
             story += h2(f"已判读为可解释（{len(view['explained'])} 条）", "可解释不等于没有问题，只是这次不需要改")
             story.append(grid(["ID", "类型 / 位置", "判读说明"],
@@ -2692,6 +2788,9 @@ def cmd_data(args):
     for path in args.data_file or []:
         if not os.path.isfile(path):
             raise SystemExit(f"找不到原始数据文件: {path}")
+    if args.data_map and not args.data_file:
+        raise SystemExit("--data-map 要和 --data-file（原始数据）一起用")
+    data_map = raw_match.load_map(args.data_map) if args.data_map else None
     out_dir = os.path.dirname(os.path.abspath(args.out))
     today = None
     if args.today:
@@ -2702,7 +2801,7 @@ def cmd_data(args):
     source, converted = readable_input(args.input, out_dir)
     result = analyze(source, verify_refs=args.verify_refs, mailto=args.mailto, data_files=args.data_file,
                      fetch_baselines=args.fetch_baselines, baseline_out_dir=out_dir,
-                     max_baseline_papers=args.max_baseline_papers, paper_year=args.paper_year, today=today)
+                     max_baseline_papers=args.max_baseline_papers, paper_year=args.paper_year, today=today, data_map=data_map)
     if converted:
         word_map = converted.pop("wordMap", None)
         result["convertedFrom"] = converted
@@ -2712,6 +2811,11 @@ def cmd_data(args):
         again = recheck.compare(result, previous, previous_verdicts, args.previous)
         if args.previous_verdicts:
             again["previousVerdictsSha1"] = file_sha1(args.previous_verdicts)
+    template = (result.get("rawMatch") or {}).pop("template", None)
+    map_path = os.path.splitext(args.out)[0] + ".rawmap.json"
+    if template:
+        with open(map_path, "w", encoding="utf-8") as f:
+            json.dump(template, f, ensure_ascii=False, indent=2)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
     again = result.get("recheck")
@@ -2759,6 +2863,12 @@ def cmd_data(args):
     for info in result["stats"].get("rawDataFiles", []):
         sheets = "、".join(f"{s['sheet']}（{s['rows']} 行 / {s['numericColumns']} 个数值列）" for s in info["sheets"])
         print(f"       原始数据 {info['file']}：{sheets}")
+    if template:
+        print(f"       和原始数据核对表格里的数：{raw_match.summary_text(result['rawMatch'])}")
+        if result["rawMatch"]["counts"].get("missing"):
+            print(f"       没找到对应的行和列写在 {map_path}：补上原始数据里的列名，再加 --data-map 重查")
+        if result["rawMatch"]["truncated"]:
+            print("       注意：原始数据的列和分组太多，只核对了一部分")
     if dossier.get("tables") or dossier.get("links") or dossier.get("datasetClaims"):
         online = dossier.get("online") or {}
         line = (f"       对比方法：{result['stats']['comparisonTables']} 张对比表、{result['stats']['citedBaselines']} 个带引用的基线"
@@ -3010,7 +3120,8 @@ def main():
                    help="联网到 Crossref 核对参考文献 DOI 是否存在、标题是否相符、是否被撤稿（需用户同意）")
     p.add_argument("--mailto", help="可选：Crossref / OpenAlex polite pool 的联系邮箱（必须由用户提供，不要编造）")
     p.add_argument("--data-file", action="append", metavar="FILE",
-                   help="论文背后的原始数据（.csv / .tsv / .xlsx），可重复；做末位数字、Benford、重复行/列/数据块检查")
+                   help="论文背后的原始数据（.csv / .tsv / .xlsx），可重复；查末位数字、重复行/列/数据块，并重算论文表格里的数")
+    p.add_argument("--data-map", metavar="JSON", help="论文表格和原始数据的对应关系：把上次生成的 <out 文件名>.rawmap.json 里的 null 补上再传回来")
     p.add_argument("--fetch-baselines", action="store_true",
                    help="联网到 arXiv / OpenAlex / Crossref 取回被引对比方法的原文并核对数值，检查代码/数据链接（需用户同意）")
     p.add_argument("--max-baseline-papers", type=int, default=30, help="--fetch-baselines 最多检索的被引文献篇数，默认 30")

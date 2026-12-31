@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.13.0 (2026-12-31)
+
+The tables of the paper computed again from the raw data, and checks of raw data files with far fewer false alarms. Without `--data-file`
+the checks of a paper are unchanged.
+
+- `data --data-file raw.xlsx` now compares every mean ± SD (or SE), median (quartiles) and n (%) of the tables with the raw data, and with them the
+  n in the header and the P column (`scripts/raw_match.py`, new, no dependency). Which row is which column, and which column is which
+  group, is worked out from the numbers first; names only fill the gaps, so the files need not use the words of the paper. It reads
+  one line per case with a group column, one column per group, labelled lines, and columns such as `SBP_pre` / `SBP_post`.
+- New signals: `raw_value_mismatch`, `raw_count_mismatch`, `raw_n_mismatch`, `raw_p_mismatch`, `raw_table_mismatch`. `stat.problem` gives the
+  reason when it shows:
+  - the result of another group or of another row: high;
+  - a standard error printed as a standard deviation, extreme values left out, a total that is not weighted by group size: medium;
+  - any other difference: medium, high when a mean is off by half a standard deviation or the order of two groups turns round.
+
+  Differences with one cause are one signal. When more than half of a table differs, the whole table is one signal: the file is then
+  probably not the one that was analysed. Differences in the last digit are one low signal.
+- P values are tried with the Student, Welch, rank-sum, paired t, signed-rank, ANOVA and Kruskal-Wallis tests, and only where the groups themselves
+  come out.
+- `<out>.rawmap.json` shows which raw column was used for what; what was not found is `null`. Fill it in and pass it back with
+  `--data-map`. A column that does not exist is an error, never a guess.
+- The report has a new section with the printed and the computed number of every cell; the comments in the Word copy sit on the cell.
+- A re-check without the raw data lists these signals as not checked, not as gone.
+- `testdoc/rawdata`: an invented paper and its invented data with five planted problems.
+
+Checks of the raw data file itself, rewritten after a run on 167 public data files:
+
+- Benford's law is no longer used there. Ordinary raw data break it: 123 of the 167 files had a signal.
+- Terminal digits: each different value counts once; calculated values are skipped; rounding to 0 and 5, readings in steps of 2 and
+  averages of a few answers are info.
+- Repeated runs: chance is computed from how often the values occur; rising or falling runs are skipped; a baseline copied for the second
+  visit is info, records listed twice are medium. More than five such signals in one sheet are cut to five, medium.
+- Identical rows: high under different numbers, medium when the labels are identical too (one line entered twice).
+- Files with a high signal: 82 before, 13 now; high or medium: 134 before, 31 now. The price, measured with copies planted in invented
+  lab data (120 runs each): 4 values pasted lower in a column are found in 88% (99% before), 6 in 95%, a line copied under a new number
+  in 98% (100% before). A slight bias of the last digits in a column of 200 values is now hardly ever reported (5%, 71% before).
+
+Measured on 122 public papers with data files: in 63 at least one number came out, in 33 ten or more; 1,594 numbers agree, 21 are
+close, 45 differ, and for 6,203 no column was found. The 45 were checked by hand against the data; none was placed wrongly. Then 251
+of the agreeing numbers got one wrong digit, one at a time: 62 of 76 counts and 94 of 175 means were marked as different, nearly all
+others were listed as not found.
+
+Not covered: regression coefficients, adjusted means, mixed models, numbers in figures, and data spread over sheets that would have to be joined.
+
 ## 1.12.0 (2026-12-30)
 
 Several papers checked together: the same numbers or the same picture in two of them. The checks of a single paper are unchanged,
